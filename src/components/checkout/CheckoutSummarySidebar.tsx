@@ -25,6 +25,9 @@ interface Props {
   error?: string;
   onSubmit: () => void;
   authenticated: boolean;
+  submitLabel?: string;
+  mobileSubmitLabel?: string;
+  hideShippingRow?: boolean;
 }
 
 export function resolveFinalCheckoutTotal(
@@ -74,6 +77,9 @@ export function CheckoutSummarySidebar({
   error,
   onSubmit,
   authenticated,
+  submitLabel,
+  mobileSubmitLabel,
+  hideShippingRow = false,
 }: Props) {
   const [couponInput, setCouponInput] = useState("");
 
@@ -207,23 +213,25 @@ export function CheckoutSummarySidebar({
         </div>
       ) : null}
 
-      <div className="flex items-start justify-between gap-3 text-[11px] uppercase tracking-wider text-muted">
-        <span className="min-w-0 leading-snug">Costo de envío</span>
-        <span className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
-          {descuentoEnvio > 0 && shippingCost > 0 ? (
-            <>
-              <span className="line-through text-subtle">{formatPrice(shippingCost)}</span>
-              <span className="text-success font-semibold">
-                {netShipping === 0 ? "Gratis" : formatPrice(netShipping)}
+      {!hideShippingRow && (
+        <div className="flex items-start justify-between gap-3 text-[11px] uppercase tracking-wider text-muted">
+          <span className="min-w-0 leading-snug">Costo de envío</span>
+          <span className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
+            {descuentoEnvio > 0 && shippingCost > 0 ? (
+              <>
+                <span className="line-through text-subtle">{formatPrice(shippingCost)}</span>
+                <span className="text-success font-semibold">
+                  {netShipping === 0 ? "Gratis" : formatPrice(netShipping)}
+                </span>
+              </>
+            ) : (
+              <span className={shippingCost === 0 ? "text-success font-medium" : "text-foreground font-medium"}>
+                {shippingLabel}
               </span>
-            </>
-          ) : (
-            <span className={shippingCost === 0 ? "text-success font-medium" : "text-foreground font-medium"}>
-              {shippingLabel}
-            </span>
-          )}
-        </span>
-      </div>
+            )}
+          </span>
+        </div>
+      )}
 
       {totalSavings > 0 && (
         <div className="rounded-xl border border-success/20 bg-success/8 px-3 py-2 text-[11px] text-success font-medium flex items-center justify-between gap-3">
@@ -251,8 +259,8 @@ export function CheckoutSummarySidebar({
   return (
     <>
       {/* Tarjeta de cupón y desglose visible en móvil antes de la barra fija */}
-      <div className="lg:hidden">
-        <Card padding="none" className="rounded-[24px] sm:rounded-[28px] p-4 sm:p-6 space-y-5">
+      <div className="lg:hidden min-w-0 w-full">
+        <Card padding="none" className="w-full min-w-0 rounded-[22px] sm:rounded-[28px] p-4 sm:p-6 space-y-5">
           <div>
             <p className="text-[10px] uppercase tracking-[0.16em] text-subtle mb-3.5 sm:mb-4">
               Resumen de compra
@@ -264,17 +272,17 @@ export function CheckoutSummarySidebar({
       </div>
 
       {/* Barra fija inferior en móvil */}
-      <div className="lg:hidden fixed inset-x-0 bottom-0 z-40 border-t border-border bg-background/95 backdrop-blur-md mobile-safe-bottom shadow-[0_-8px_30px_rgba(0,0,0,0.06)]">
-        <div className="mx-auto flex max-w-[1240px] flex-col gap-2 px-3.5 sm:px-4 pt-2.5 sm:pt-3 pb-2">
+      <div className="lg:hidden fixed inset-x-0 bottom-0 z-40 border-t border-border bg-background/95 backdrop-blur-md mobile-safe-bottom shadow-[0_-8px_30px_rgba(0,0,0,0.08)]">
+        <div className="mx-auto flex w-full max-w-[1240px] flex-col gap-2 px-3.5 sm:px-4 pt-2.5 sm:pt-3 pb-2">
           {error ? (
-            <div className="rounded-[14px] border border-danger/30 bg-danger/10 px-3 py-2 text-[11px] sm:text-xs text-danger font-medium leading-snug">
+            <div className="rounded-[14px] border border-danger/30 bg-danger/10 px-3 py-2 text-[11px] sm:text-xs text-danger font-medium leading-snug break-words">
               {error}
             </div>
           ) : null}
 
-          <div className="flex items-center gap-2.5 sm:gap-3">
+          <div className="flex items-center justify-between gap-3">
             <div className="min-w-0 flex-1">
-              <p className="text-[9.5px] sm:text-[10px] uppercase tracking-[0.12em] sm:tracking-[0.16em] text-subtle truncate">
+              <p className="text-[9.5px] sm:text-[10px] uppercase tracking-[0.12em] text-subtle truncate">
                 Total {netShipping > 0 ? "(con envío)" : ""}
               </p>
               <p className={`text-lg sm:text-xl font-serif font-bold leading-tight text-foreground whitespace-nowrap ${pricingLoading ? "opacity-60" : ""}`}>
@@ -283,25 +291,27 @@ export function CheckoutSummarySidebar({
               <p className={`text-[10.5px] sm:text-[11px] truncate ${totalSavings > 0 ? "text-success font-medium" : "text-muted"}`}>
                 {totalSavings > 0
                   ? `Ahorras ${formatPrice(totalSavings)} · ${totalItems} ${totalItems !== 1 ? "prendas" : "prenda"}`
-                  : `${totalItems} ${totalItems !== 1 ? "prendas" : "prenda"} · Envío: ${descuentoEnvio > 0 && netShipping === 0 ? "Gratis" : shippingLabel}`}
+                  : hideShippingRow
+                    ? `${totalItems} ${totalItems !== 1 ? "prendas" : "prenda"}`
+                    : `${totalItems} ${totalItems !== 1 ? "prendas" : "prenda"} · Envío: ${descuentoEnvio > 0 && netShipping === 0 ? "Gratis" : shippingLabel}`}
               </p>
             </div>
             <Button
               variant="primary"
               size="md"
-              className="min-w-[138px] sm:min-w-[170px] shrink-0 px-4 sm:px-6 py-2.5 sm:py-3 text-[10px] sm:text-[11px] tracking-[0.12em] sm:tracking-[0.16em] whitespace-nowrap"
+              className="min-w-[124px] sm:min-w-[164px] shrink-0 px-4 sm:px-6 py-2.5 sm:py-3 text-[10.5px] sm:text-[11px] tracking-[0.08em] sm:tracking-[0.14em] whitespace-nowrap"
               loading={loading}
               disabled={disabled || loading}
               onClick={onSubmit}
             >
-              {authenticated ? "Confirmar pedido" : "Finalizar compra"}
+              {mobileSubmitLabel ?? submitLabel ?? (authenticated ? "Confirmar" : "Finalizar")}
             </Button>
           </div>
         </div>
       </div>
 
       {/* Sidebar sticky en desktop */}
-      <div className="hidden lg:block">
+      <div className="hidden lg:block min-w-0">
         <Card className="sticky top-24 space-y-5">
           <div>
             <p className="text-[10px] uppercase tracking-[0.16em] text-subtle mb-4">
@@ -326,7 +336,7 @@ export function CheckoutSummarySidebar({
             disabled={disabled || loading}
             onClick={onSubmit}
           >
-            {authenticated ? "Confirmar pedido" : "Confirmar como invitado"}
+            {submitLabel ?? (authenticated ? "Confirmar pedido" : "Confirmar como invitado")}
           </Button>
 
           <p className="text-[10px] text-center text-subtle leading-relaxed">
