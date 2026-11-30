@@ -1,6 +1,12 @@
 import { Suspense } from "react";
 import CatalogoGrid from "@/components/catalogo/CatalogoGrid";
 import { Breadcrumb } from "@/components/ui/Breadcrumb";
+import {
+  parseComboColorMode,
+  parseComboMode,
+  parseComboSizes,
+  sortSizes,
+} from "@/lib/catalogo-combos";
 import { getPublicPromotions } from "@/lib/promociones-server";
 import {
   catalogVariantIsAvailable,
@@ -25,7 +31,40 @@ interface PageProps {
     orden?: string;
     soloOfertas?: string;
     page?: string;
+    modo?: string;
+    tallas?: string;
+    colorCombo?: string;
   }>;
+}
+
+async function fetchCatalogPage(
+  rawApiUrl: string,
+  params: {
+    q?: string;
+    categoria?: string;
+    color?: string;
+    talla?: string;
+    soloOfertas?: boolean;
+    page: number;
+    limit: number;
+  },
+) {
+  const url = new URL(`${rawApiUrl}/productos/publicos`);
+  if (params.q) url.searchParams.set("q", params.q);
+  if (params.categoria && params.categoria !== "todas") url.searchParams.set("categoria", params.categoria);
+  if (params.color) url.searchParams.set("color", params.color);
+  if (params.talla) url.searchParams.set("talla", params.talla);
+  if (params.soloOfertas) url.searchParams.set("soloOfertas", "true");
+  url.searchParams.set("soloDisponible", "true");
+  url.searchParams.set("page", String(params.page));
+  url.searchParams.set("limit", String(params.limit));
+
+  return fetch(url.toString(), {
+    next: { revalidate: 60 },
+    signal: AbortSignal.timeout(10000),
+  })
+    .then(async (res) => (res.ok ? res.json() : null))
+    .catch(() => null);
 }
 
 export default async function CatalogoPage({ searchParams }: PageProps) {
@@ -37,7 +76,23 @@ export default async function CatalogoPage({ searchParams }: PageProps) {
   const ordenParam = resolvedParams.orden || "";
   const soloOfertasParam = resolvedParams.soloOfertas === "true" || resolvedParams.soloOfertas === "1";
   const pageParam = Math.max(1, parseInt(resolvedParams.page || "1", 10) || 1);
-  const limitParam = 24;
+
+  const hasClassicFilter = Boolean(
+    queryTerm ||
+      (categoriaParam && categoriaParam !== "todas") ||
+      colorParam ||
+      tallaParam ||
+      soloOfertasParam ||
+      resolvedParams.page,
+  );
+
+  const explicitMode = parseComboMode(resolvedParams.modo);
+  const tallasCombo = parseComboSizes(resolvedParams.tallas);
+  const colorComboMode = parseComboColorMode(resolvedParams.colorCombo);
+  const isComboMode = explicitMode === "pareja" || explicitMode === "familiar";
+  const shouldShowEntrySelector = !explicitMode && !hasClassicFilter;
+
+  const limitParam = isComboMode || shouldShowEntrySelector ? 100 : 24;
 
   let productos: CatalogProduct[] = [];
   let pagination: CatalogPaginationMeta = { total: 0, page: pageParam, limit: limitParam, totalPages: 1 };
@@ -46,49 +101,98 @@ export default async function CatalogoPage({ searchParams }: PageProps) {
     items.filter((producto) => producto.variantes.some(catalogVariantIsAvailable));
 
   const rawApiUrl = process.env.NEXT_PUBLIC_API_URL || process.env.API_URL || "https://control-ventas-azure.vercel.app/api";
-  const url = new URL(`${rawApiUrl}/productos/publicos`);
-  if (queryTerm) url.searchParams.set("q", queryTerm);
-  if (categoriaParam && categoriaParam !== "todas") url.searchParams.set("categoria", categoriaParam);
-  if (colorParam) url.searchParams.set("color", colorParam);
-  if (tallaParam) url.searchParams.set("talla", tallaParam);
-  if (soloOfertasParam) url.searchParams.set("soloOfertas", "true");
-  url.searchParams.set("soloDisponible", "true");
-  url.searchParams.set("page", String(pageParam));
-  url.searchParams.set("limit", String(limitParam));
 
-  const [catalogResult, promociones] = await Promise.all([
-    fetch(url.toString(), {
-      next: { revalidate: 60 },
-      signal: AbortSignal.timeout(10000),
-    })
-      .then(async (res) => (res.ok ? res.json() : null))
-      .catch(() => null),
+  const [firstPageResult, promociones] = await Promise.all([
+    fetchCatalogPage(rawApiUrl, {
+      q: queryTerm,
+      categoria: categoriaParam,
+      color: colorParam,
+      talla: isComboMode ? "" : tallaParam,
+      soloOfertas: soloOfertasParam,
+      page: isComboMode ? 1 : pageParam,
+      limit: limitParam,
+    }),
     getPublicPromotions(),
   ]);
 
-  if (catalogResult) {
-    productos = productosConStock(unwrapCatalogProducts(catalogResult));
-    pagination = unwrapCatalogPagination(catalogResult);
+  if (firstPageResult) {
+    const firstProducts = productosConStock(unwrapCatalogProducts(firstPageResult));
+    pagination = unwrapCatalogPagination(firstPageResult);
+
+    if (isComboMode && pagination.totalPages > 1) {
+      const remainingPages = Array.from(
+        { length: Math.min(pagination.totalPages, 5) - 1 },
+        (_, idx) => idx + 2,
+      );
+      const extraResults = await Promise.all(
+        remainingPages.map((p) =>
+          fetchCatalogPage(rawApiUrl, {
+            q: queryTerm,
+            categoria: categoriaParam,
+            color: colorParam,
+            soloOfertas: soloOfertasParam,
+            page: p,
+            limit: 100,
+          }),
+        ),
+      );
+      const seen = new Set(firstProducts.map((item) => item._id));
+      const merged = [...firstProducts];
+      for (const extra of extraResults) {
+        for (const item of productosConStock(unwrapCatalogProducts(extra))) {
+          if (!seen.has(item._id)) {
+            seen.add(item._id);
+            merged.push(item);
+          }
+        }
+      }
+      productos = merged;
+    } else {
+      productos = firstProducts;
+    }
   }
+
+  const tallasDisponiblesGlobal = sortSizes(
+    Array.from(
+      new Set(
+        productos.flatMap((p) =>
+          p.variantes.filter(catalogVariantIsAvailable).map((v) => v.talla),
+        ),
+      ),
+    ),
+  );
+
+  const breadcrumbLabel =
+    explicitMode === "pareja"
+      ? "Combo Pareja"
+      : explicitMode === "familiar"
+        ? "Combo Familiar"
+        : null;
 
   return (
     <main className="min-h-screen bg-background text-foreground">
       <div className="max-w-[1240px] mx-auto px-4 sm:px-6 py-5 sm:py-8 lg:py-10">
         <Breadcrumb
           items={
-            categoriaParam && categoriaParam !== "todas"
+            breadcrumbLabel
               ? [
                   { label: "Inicio", href: "/" },
-                  { label: "Catálogo", href: "/catalogo" },
-                  { label: categoriaParam },
+                  { label: "Catálogo", href: "/catalogo?modo=completo" },
+                  { label: breadcrumbLabel },
                 ]
-              : soloOfertasParam
+              : categoriaParam && categoriaParam !== "todas"
                 ? [
                     { label: "Inicio", href: "/" },
-                    { label: "Catálogo", href: "/catalogo" },
-                    { label: "Ofertas" },
+                    { label: "Catálogo", href: "/catalogo?modo=completo" },
+                    { label: categoriaParam },
                   ]
-                : [{ label: "Inicio", href: "/" }, { label: "Catálogo" }]
+                : soloOfertasParam
+                  ? [
+                      { label: "Inicio", href: "/" },
+                      { label: "Catálogo", href: "/catalogo?modo=completo" },
+                      { label: "Ofertas" },
+                    ]
+                  : [{ label: "Inicio", href: "/" }, { label: "Catálogo" }]
           }
           className="mb-6 sm:mb-8"
         />
@@ -97,7 +201,8 @@ export default async function CatalogoPage({ searchParams }: PageProps) {
           <CatalogoGrid
             productos={productos}
             promociones={promociones}
-            pagination={pagination}
+            pagination={isComboMode ? undefined : pagination}
+            tallasDisponiblesGlobal={tallasDisponiblesGlobal}
             filtroInicial={{
               busqueda: queryTerm,
               categoria: categoriaParam,
@@ -106,6 +211,9 @@ export default async function CatalogoPage({ searchParams }: PageProps) {
               orden: ordenParam,
               soloOfertas: soloOfertasParam,
               page: pageParam,
+              modo: explicitMode ?? (hasClassicFilter ? "completo" : null),
+              tallasCombo,
+              colorCombo: colorComboMode,
             }}
           />
         </Suspense>

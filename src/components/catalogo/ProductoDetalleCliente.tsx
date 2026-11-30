@@ -2,13 +2,22 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FaWhatsapp } from "react-icons/fa";
-import { FiMaximize2, FiTag, FiX } from "react-icons/fi";
+import { FiArrowLeft, FiCheck, FiMaximize2, FiTag, FiX } from "react-icons/fi";
 import { useReservationCart } from "@/components/providers/ReservationCartProvider";
 import { Button } from "@/components/ui/Button";
 import { formatPrice } from "@/lib/format";
 import { getWhatsAppLink } from "@/lib/constants";
+import {
+  buildComboSearchParams,
+  formatColorLabel,
+  getAvailableColorsForSize,
+  getColorKey,
+  getCompatibleComboColors,
+  type CatalogComboMode,
+  type ComboColorMode,
+} from "@/lib/catalogo-combos";
 import { imagenesDeProducto, imagenesDeVariante } from "@/lib/catalogo-imagenes";
 import { getProductColorValue, isLightProductColor } from "@/lib/product-colors";
 import {
@@ -25,6 +34,7 @@ import {
 import {
   formatPromotionBadgeLabel,
   formatPromotionConditionsHint,
+  type PricingSummary,
   type PublicPromotion,
 } from "@/types/promociones";
 
@@ -35,15 +45,75 @@ interface Props {
   promociones?: PublicPromotion[];
   colorInicial?: string;
   tallaInicial?: string;
+  comboMode?: CatalogComboMode | null;
+  comboSizes?: string[];
+  comboColorMode?: ComboColorMode;
+}
+
+interface ComboSlotSelection {
+  talla: string;
+  variant: CatalogVariant | null;
+}
+
+function findVariantForSlot(
+  variants: CatalogVariant[],
+  size: string,
+  color?: string | null,
+  colorSecundario?: string | null,
+): CatalogVariant | null {
+  const normalizedSize = size.trim().toLowerCase();
+  if (color) {
+    const exact = variants.find(
+      (v) =>
+        v.talla.trim().toLowerCase() === normalizedSize &&
+        v.color === color &&
+        (colorSecundario === undefined || (v.colorSecundario ?? null) === (colorSecundario ?? null)),
+    );
+    if (exact) return exact;
+  }
+  return variants.find((v) => v.talla.trim().toLowerCase() === normalizedSize) ?? null;
 }
 
 
-export default function ProductoDetalleCliente({ producto, promociones = [], colorInicial, tallaInicial }: Props) {
+export default function ProductoDetalleCliente({
+  producto,
+  promociones = [],
+  colorInicial,
+  tallaInicial,
+  comboMode = null,
+  comboSizes = [],
+  comboColorMode = "mismo",
+}: Props) {
   const { addItem } = useReservationCart();
   const productoDisponible = filterCatalogAvailableVariants(producto);
   const variantesDisponibles = productoDisponible.variantes;
+  const isComboFlow = (comboMode === "pareja" || comboMode === "familiar") && comboSizes.length > 0;
+
+  const compatibleComboColors = useMemo(
+    () => (isComboFlow ? getCompatibleComboColors(productoDisponible, comboSizes) : []),
+    [isComboFlow, productoDisponible, comboSizes],
+  );
+
+  const [comboSlots, setComboSlots] = useState<ComboSlotSelection[]>(() => {
+    if (!isComboFlow) return [];
+    const defaultComboColor =
+      (colorInicial ? compatibleComboColors.find((c) => c.color === colorInicial) : undefined) ??
+      compatibleComboColors[0];
+
+    return comboSizes.map((size) => ({
+      talla: size,
+      variant: findVariantForSlot(
+        variantesDisponibles,
+        size,
+        defaultComboColor?.color ?? colorInicial,
+        defaultComboColor ? defaultComboColor.colorSecundario : undefined,
+      ),
+    }));
+  });
+
   const primeraVariante =
-    (colorInicial || tallaInicial)
+    (isComboFlow ? comboSlots.find((slot) => slot.variant)?.variant : null) ??
+    ((colorInicial || tallaInicial)
       ? (variantesDisponibles.find((v) =>
         (!colorInicial || v.color === colorInicial) &&
         (!tallaInicial || v.talla === tallaInicial)
@@ -51,11 +121,13 @@ export default function ProductoDetalleCliente({ producto, promociones = [], col
       : variantesDisponibles[0] ??
       producto.variantes.find((variante) => getCatalogVariantAvailableStock(variante) > 0) ??
       producto.variantes[0] ??
-      null;
+      null);
   const [varianteSeleccionada, setVarianteSeleccionada] = useState<CatalogVariant | null>(primeraVariante);
   const [tabActiva, setTabActiva] = useState<"descripcion" | "medidas" | "politicas">("descripcion");
   const [mensaje, setMensaje] = useState("");
   const [mostrarExito, setMostrarExito] = useState(false);
+  const [addedComboSummary, setAddedComboSummary] = useState<string>("");
+  const [comboPricing, setComboPricing] = useState<PricingSummary | null>(null);
   const [indiceImagenActual, setIndiceImagenActual] = useState(0);
   const [cantidad, setCantidad] = useState(1);
   const [urlActual, setUrlActual] = useState("");
@@ -154,9 +226,185 @@ export default function ProductoDetalleCliente({ producto, promociones = [], col
     };
   }, [lightboxOpen, imagenesActivas.length]);
 
+  const comboValidation = useMemo(() => {
+    if (!isComboFlow) {
+      return { valid: true, error: null as string | null, subtotal: 0 };
+    }
+
+    const usage = new Map<string, { count: number; variant: CatalogVariant }>();
+    let subtotal = 0;
+
+    for (const slot of comboSlots) {
+      if (!slot.variant) {
+        return {
+          valid: false,
+          error: `No hay stock disponible para la talla ${slot.talla}.`,
+          subtotal: 0,
+        };
+      }
+      const key =
+        getCatalogVariantId(slot.variant) ??
+        `${slot.variant.color}::${slot.variant.colorSecundario ?? ""}::${slot.variant.talla}`;
+      const existing = usage.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        usage.set(key, { count: 1, variant: slot.variant });
+      }
+      subtotal += getCatalogVariantPrice(producto, slot.variant);
+    }
+
+    for (const { count, variant } of usage.values()) {
+      const available = getCatalogVariantAvailableStock(variant);
+      if (count > available) {
+        return {
+          valid: false,
+          error: `Solo quedan ${available} unidad${available !== 1 ? "es" : ""} en talla ${variant.talla} color ${formatColorLabel(variant.color, variant.colorSecundario)}. Elige otro color para una de las prendas.`,
+          subtotal,
+        };
+      }
+    }
+
+    return { valid: true, error: null as string | null, subtotal };
+  }, [isComboFlow, comboSlots, producto]);
+
+  const comboTotalFinal = comboPricing?.totalFinal ?? comboValidation.subtotal;
+  const comboDescuentoTotal = comboPricing
+    ? Number(((comboPricing.descuentoCatalogo ?? 0) + (comboPricing.descuentoPromociones ?? 0)).toFixed(2))
+    : 0;
+  const backToCatalogHref = useMemo(() => {
+    const params = buildComboSearchParams({
+      modo: comboMode,
+      tallas: comboSizes,
+      colorCombo: comboColorMode,
+    });
+    const qs = params.toString();
+    return qs ? `/catalogo?${qs}` : "/catalogo?modo=completo";
+  }, [comboMode, comboSizes, comboColorMode]);
+
+  useEffect(() => {
+    if (!isComboFlow || !comboValidation.valid) {
+      setComboPricing(null);
+      return;
+    }
+
+    const grouped = new Map<
+      string,
+      { productoId: string; varianteId?: string; color: string; talla: string; cantidad: number }
+    >();
+
+    for (const slot of comboSlots) {
+      if (!slot.variant) continue;
+      const vId = getCatalogVariantId(slot.variant) ?? undefined;
+      const key = vId ?? `${slot.variant.color}::${slot.variant.talla}`;
+      const existing = grouped.get(key);
+      if (existing) {
+        existing.cantidad += 1;
+      } else {
+        grouped.set(key, {
+          productoId: producto._id,
+          varianteId: vId,
+          color: slot.variant.color,
+          talla: slot.variant.talla,
+          cantidad: 1,
+        });
+      }
+    }
+
+    const items = Array.from(grouped.values());
+    if (items.length === 0) return;
+
+    const controller = new AbortController();
+    fetch("/api/promociones/evaluar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items }),
+      signal: controller.signal,
+    })
+      .then(async (res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.ok && data.resumenPrecios) {
+          setComboPricing(data.resumenPrecios as PricingSummary);
+        }
+      })
+      .catch(() => {
+        // Silencioso si se aborta o falla el preview
+      });
+
+    return () => controller.abort();
+  }, [isComboFlow, comboValidation.valid, comboSlots, producto._id]);
+
   function openSizeGuide() {
     setTabActiva("medidas");
     tabsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function seleccionarColorSlot(slotIndex: number, color: string, colorSecundario?: string | null) {
+    const slot = comboSlots[slotIndex];
+    if (!slot) return;
+    const siguiente = findVariantForSlot(variantesDisponibles, slot.talla, color, colorSecundario);
+    if (!siguiente) return;
+
+    setComboSlots((prev) =>
+      prev.map((item, idx) => (idx === slotIndex ? { ...item, variant: siguiente } : item)),
+    );
+    setVarianteSeleccionada(siguiente);
+    setMensaje("");
+  }
+
+  function aplicarMismoColorCombo(color: string, colorSecundario?: string | null) {
+    const nextSlots = comboSlots.map((slot) => ({
+      ...slot,
+      variant: findVariantForSlot(variantesDisponibles, slot.talla, color, colorSecundario),
+    }));
+    setComboSlots(nextSlots);
+    const firstVariant = nextSlots.find((s) => s.variant)?.variant ?? null;
+    if (firstVariant) setVarianteSeleccionada(firstVariant);
+    setMensaje("");
+  }
+
+  function reservarCombo() {
+    if (!comboValidation.valid) {
+      setMensaje(comboValidation.error ?? "Verifica la disponibilidad de las tallas del combo.");
+      return;
+    }
+
+    for (const slot of comboSlots) {
+      const variant = slot.variant;
+      if (!variant) continue;
+      const variantImages = imagenesDeVariante(variant);
+      const imagen = variantImages[0] ?? imagenesDeProducto(producto)[0] ?? null;
+      const variantId = getCatalogVariantId(variant);
+      const variantKey = variantId ?? `${variant.color}-${variant.talla}`;
+      const id = `${producto._id ?? producto.sku ?? producto.nombre}-${variantKey}`;
+      const slotPrice = getCatalogVariantPrice(producto, variant);
+      const slotListPrice = getCatalogVariantListPrice(producto, variant);
+
+      addItem({
+        id,
+        productoId: producto._id,
+        variantId,
+        nombre: producto.nombre,
+        modelo: producto.modelo,
+        imagen,
+        color: variant.color,
+        colorSecundario: variant.colorSecundario,
+        talla: variant.talla,
+        cantidad: 1,
+        precio: slotPrice,
+        precioLista: slotListPrice,
+        stockDisponible: getCatalogVariantAvailableStock(variant),
+      });
+    }
+
+    const detalle = comboSlots
+      .filter((s) => s.variant)
+      .map((s) => `${s.talla} (${formatColorLabel(s.variant!.color, s.variant!.colorSecundario)})`)
+      .join(" + ");
+    setAddedComboSummary(
+      `${comboSlots.length} prendas · ${detalle} · ${formatPrice(comboTotalFinal)}`,
+    );
+    setMostrarExito(true);
   }
 
   function seleccionarColor(color: string, colorSecundario?: string | null) {
@@ -216,6 +464,7 @@ export default function ProductoDetalleCliente({ producto, promociones = [], col
       stockDisponible: stockActual,
     });
 
+    setAddedComboSummary("");
     setMostrarExito(true);
   }
 
@@ -411,152 +660,315 @@ export default function ProductoDetalleCliente({ producto, promociones = [], col
           )}
         </div>
 
-        {/* Selectores de Talla y Color */}
-        <div className="space-y-4">
-          <div className="rounded-[var(--radius-md)] border border-border px-4 py-5 sm:px-5 bg-background">
-            <div className="flex items-center justify-between gap-4">
-              <div className="flex items-center gap-2">
-                <p className="text-[10px] uppercase tracking-[0.22em] text-subtle">
-                  Talla
+        {/* Selectores de Talla y Color (Modo Combo vs Modo Normal) */}
+        {isComboFlow ? (
+          <div className="space-y-3.5">
+            <div className="rounded-[var(--radius-md)] border border-accent/25 bg-accent/5 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-accent">
+                  {comboMode === "pareja" ? "Combo pareja" : "Combo familiar"} · {comboSizes.join(" + ")}
                 </p>
-                {varianteSeleccionada ? (
-                  <span className="text-xs text-foreground font-medium">
-                    {varianteSeleccionada.talla}
-                  </span>
-                ) : null}
+                <Link
+                  href={backToCatalogHref}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-border bg-white px-3 py-1 text-[10px] uppercase tracking-[0.12em] text-foreground hover:border-foreground transition-colors"
+                >
+                  <FiArrowLeft className="h-3 w-3" aria-hidden="true" />
+                  Cambiar
+                </Link>
               </div>
 
-              <button
-                type="button"
-                onClick={openSizeGuide}
-                className="text-[10px] uppercase tracking-[0.16em] text-muted hover:text-foreground underline underline-offset-2 transition-colors cursor-pointer"
-              >
-                Guía de medidas
-              </button>
-            </div>
+              {compatibleComboColors.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-accent/15">
+                  <span className="text-[10px] uppercase tracking-[0.14em] text-subtle">
+                    Mismo color:
+                  </span>
+                  {compatibleComboColors.map((opt) => {
+                    const allMatch = comboSlots.every(
+                      (s) =>
+                        s.variant &&
+                        getColorKey(s.variant.color, s.variant.colorSecundario) === opt.key,
+                    );
+                    const base = getProductColorValue(opt.color);
+                    const sec = opt.colorSecundario ? getProductColorValue(opt.colorSecundario) : null;
+                    const isLight =
+                      isLightProductColor(opt.color) &&
+                      (!opt.colorSecundario || isLightProductColor(opt.colorSecundario));
 
-            <div className="mt-4 flex flex-wrap gap-2.5">
-              {tallasDisponibles.map((tallaDisponible) => {
-                const activa = tallaDisponible === varianteSeleccionada?.talla;
-                const varianteTalla =
-                  variantesDisponibles.find(
-                    (v) =>
-                      v.talla === tallaDisponible &&
-                      v.color === colorSeleccionado &&
-                      (!colorSecundarioSeleccionado || v.colorSecundario === colorSecundarioSeleccionado),
-                  ) ?? variantesDisponibles.find((v) => v.talla === tallaDisponible);
-                const precioTalla = getCatalogVariantPrice(producto, varianteTalla);
-                const tieneDiferencia = precioTalla !== producto.precioVenta;
-
-                return (
-                  <button
-                    key={tallaDisponible}
-                    type="button"
-                    onClick={() => seleccionarTalla(tallaDisponible)}
-                    className={`min-w-12 rounded-full border px-4 py-2.5 text-sm transition-all active:scale-95 inline-flex items-center justify-center gap-1.5 cursor-pointer ${
-                      activa
-                        ? "border-foreground bg-foreground text-background"
-                        : "border-border bg-white text-foreground hover:border-foreground/50"
-                    }`}
-                  >
-                    <span>{tallaDisponible}</span>
-                    {tieneDiferencia ? (
-                      <span
-                        className={`text-[10px] font-mono tracking-tight ${
-                          activa ? "text-background/80" : "text-subtle"
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => aplicarMismoColorCombo(opt.color, opt.colorSecundario)}
+                        aria-pressed={allMatch}
+                        className={`inline-flex items-center gap-1.5 rounded-full border pl-1 pr-2.5 py-1 text-[11px] uppercase tracking-[0.08em] transition-all cursor-pointer ${
+                          allMatch
+                            ? "border-foreground bg-white font-semibold shadow-2xs"
+                            : "border-border bg-white/70 hover:bg-white"
                         }`}
                       >
-                        {formatPrice(precioTalla)}
+                        <span
+                          className="block h-4 w-4 rounded-full border shrink-0"
+                          style={{
+                            background: sec ? `linear-gradient(135deg, ${base} 50%, ${sec} 50%)` : base,
+                            borderColor: isLight ? "var(--subtle)" : "var(--border)",
+                          }}
+                        />
+                        <span>{formatColorLabel(opt.color, opt.colorSecundario)}</span>
+                        {allMatch ? <FiCheck className="h-3 w-3 text-foreground" /> : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+
+            {comboSlots.map((slot, idx) => {
+              const slotColors = getAvailableColorsForSize(productoDisponible, slot.talla);
+              const selectedKey = slot.variant
+                ? getColorKey(slot.variant.color, slot.variant.colorSecundario)
+                : "";
+
+              return (
+                <div
+                  key={`${slot.talla}-${idx}`}
+                  className="rounded-[var(--radius-md)] border border-border px-4 py-3.5 bg-background"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-foreground">
+                      {comboMode === "pareja" ? `Persona ${idx + 1}` : `Integrante ${idx + 1}`} · {slot.talla}
+                    </p>
+                    <span className="text-xs text-muted">
+                      {slot.variant
+                        ? `${formatColorLabel(slot.variant.color, slot.variant.colorSecundario)} · ${formatPrice(getCatalogVariantPrice(producto, slot.variant))}`
+                        : "Sin stock"}
+                    </span>
+                  </div>
+
+                  {slotColors.length > 0 ? (
+                    <div className="mt-2.5 flex flex-wrap gap-2">
+                      {slotColors.map((opt) => {
+                        const active = opt.key === selectedKey;
+                        const base = getProductColorValue(opt.color);
+                        const sec = opt.colorSecundario ? getProductColorValue(opt.colorSecundario) : null;
+                        const isLight =
+                          isLightProductColor(opt.color) &&
+                          (!opt.colorSecundario || isLightProductColor(opt.colorSecundario));
+
+                        return (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            onClick={() => seleccionarColorSlot(idx, opt.color, opt.colorSecundario)}
+                            aria-pressed={active}
+                            className={`flex items-center gap-1.5 rounded-full border pl-1.5 pr-3 py-1 transition-all hover:bg-white active:scale-95 cursor-pointer ${
+                              active ? "border-foreground bg-white shadow-2xs" : "border-border bg-transparent"
+                            }`}
+                          >
+                            <span
+                              className="block h-5 w-5 rounded-full border shrink-0"
+                              style={{
+                                background: sec ? `linear-gradient(135deg, ${base} 50%, ${sec} 50%)` : base,
+                                borderColor: active ? "var(--foreground)" : isLight ? "var(--subtle)" : "var(--border)",
+                              }}
+                            />
+                            <span className="text-[11px] uppercase tracking-[0.08em] text-foreground">
+                              {formatColorLabel(opt.color, opt.colorSecundario)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-xs text-danger">
+                      Sin colores disponibles en {slot.talla}.
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+
+            <div className="rounded-[var(--radius-md)] border border-border bg-white px-4 py-3.5 space-y-1.5">
+              {comboDescuentoTotal > 0 ? (
+                <div className="flex items-center justify-between text-xs font-medium text-emerald-800">
+                  <span>
+                    {comboPricing?.promocionesAplicadas?.[0]?.nombre || "Descuento"}
+                  </span>
+                  <span>-{formatPrice(comboDescuentoTotal)}</span>
+                </div>
+              ) : null}
+              <div className="flex items-center justify-between">
+                <span className="text-xs uppercase tracking-[0.14em] text-foreground font-semibold">
+                  Total ({comboSlots.length} prendas)
+                </span>
+                <span className="font-serif text-xl font-semibold text-foreground">
+                  {formatPrice(comboTotalFinal)}
+                </span>
+              </div>
+              {comboValidation.error ? (
+                <p className="text-xs text-danger pt-1">{comboValidation.error}</p>
+              ) : null}
+            </div>
+
+            <Button
+              type="button"
+              variant="primary"
+              size="lg"
+              onClick={reservarCombo}
+              disabled={!comboValidation.valid}
+              className="w-full cursor-pointer"
+            >
+              Agregar combo al carrito
+            </Button>
+          </div>
+        ) : (
+          <>
+            <div className="space-y-4">
+              <div className="rounded-[var(--radius-md)] border border-border px-4 py-5 sm:px-5 bg-background">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-2">
+                    <p className="text-[10px] uppercase tracking-[0.22em] text-subtle">
+                      Talla
+                    </p>
+                    {varianteSeleccionada ? (
+                      <span className="text-xs text-foreground font-medium">
+                        {varianteSeleccionada.talla}
                       </span>
                     ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+                  </div>
 
-          <div className="rounded-[var(--radius-md)] border border-border px-4 py-5 sm:px-5 bg-background">
-            <div className="flex items-center justify-between gap-4">
-              <p className="text-[10px] uppercase tracking-[0.22em] text-subtle">
-                Color actual
-              </p>
-              <span className="text-xs text-foreground font-medium">
-                {colorSeleccionado || "-"}{colorSecundarioSeleccionado ? ` / ${colorSecundarioSeleccionado}` : ""}
-              </span>
-            </div>
-
-            <div className="mt-4 flex flex-wrap gap-2.5">
-              {coloresDisponibles.map(({ color, colorSecundario }) => {
-                const activo = color === colorSeleccionado && colorSecundario === colorSecundarioSeleccionado;
-                const colorBase = getProductColorValue(color);
-                const colorSec = colorSecundario ? getProductColorValue(colorSecundario) : null;
-                const coloresClaros = isLightProductColor(color) && (!colorSecundario || isLightProductColor(colorSecundario));
-
-                return (
                   <button
-                    key={`${color}-${colorSecundario || ""}`}
                     type="button"
-                    onClick={() => seleccionarColor(color, colorSecundario)}
-                    className={`flex items-center gap-2 rounded-full border pl-1.5 pr-3.5 py-1.5 transition-all hover:bg-white active:scale-95 cursor-pointer ${
-                      activo ? "border-foreground bg-white shadow-2xs" : "border-border bg-transparent"
-                    }`}
-                    aria-label={`Seleccionar color ${color}${colorSecundario ? ` y ${colorSecundario}` : ""}`}
-                    aria-pressed={activo}
-                    title={`${color}${colorSecundario ? ` / ${colorSecundario}` : ""}`}
+                    onClick={openSizeGuide}
+                    className="text-[10px] uppercase tracking-[0.16em] text-muted hover:text-foreground underline underline-offset-2 transition-colors cursor-pointer"
                   >
-                    <span
-                      className="block h-6 w-6 rounded-full border shrink-0"
-                      style={{
-                        background: colorSec ? `linear-gradient(135deg, ${colorBase} 50%, ${colorSec} 50%)` : colorBase,
-                        borderColor: activo ? "var(--foreground)" : coloresClaros ? "var(--subtle)" : "var(--border)",
-                      }}
-                    />
-                    <span className="text-[11px] uppercase tracking-[0.12em] text-foreground">
-                      {colorSecundario ? `${color} / ${colorSecundario}` : color}
-                    </span>
+                    Guía de medidas
                   </button>
-                );
-              })}
+                </div>
+
+                <div className="mt-4 flex flex-wrap gap-2.5">
+                  {tallasDisponibles.map((tallaDisponible) => {
+                    const activa = tallaDisponible === varianteSeleccionada?.talla;
+                    const varianteTalla =
+                      variantesDisponibles.find(
+                        (v) =>
+                          v.talla === tallaDisponible &&
+                          v.color === colorSeleccionado &&
+                          (!colorSecundarioSeleccionado || v.colorSecundario === colorSecundarioSeleccionado),
+                      ) ?? variantesDisponibles.find((v) => v.talla === tallaDisponible);
+                    const precioTalla = getCatalogVariantPrice(producto, varianteTalla);
+                    const tieneDiferencia = precioTalla !== producto.precioVenta;
+
+                    return (
+                      <button
+                        key={tallaDisponible}
+                        type="button"
+                        onClick={() => seleccionarTalla(tallaDisponible)}
+                        className={`min-w-12 rounded-full border px-4 py-2.5 text-sm transition-all active:scale-95 inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                          activa
+                            ? "border-foreground bg-foreground text-background"
+                            : "border-border bg-white text-foreground hover:border-foreground/50"
+                        }`}
+                      >
+                        <span>{tallaDisponible}</span>
+                        {tieneDiferencia ? (
+                          <span
+                            className={`text-[10px] font-mono tracking-tight ${
+                              activa ? "text-background/80" : "text-subtle"
+                            }`}
+                          >
+                            {formatPrice(precioTalla)}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="rounded-[var(--radius-md)] border border-border px-4 py-5 sm:px-5 bg-background">
+                <div className="flex items-center justify-between gap-4">
+                  <p className="text-[10px] uppercase tracking-[0.22em] text-subtle">
+                    Color actual
+                  </p>
+                  <span className="text-xs text-foreground font-medium">
+                    {colorSeleccionado || "-"}{colorSecundarioSeleccionado ? ` / ${colorSecundarioSeleccionado}` : ""}
+                  </span>
+                </div>
+
+                <div className="mt-4 flex flex-wrap gap-2.5">
+                  {coloresDisponibles.map(({ color, colorSecundario }) => {
+                    const activo = color === colorSeleccionado && colorSecundario === colorSecundarioSeleccionado;
+                    const colorBase = getProductColorValue(color);
+                    const colorSec = colorSecundario ? getProductColorValue(colorSecundario) : null;
+                    const coloresClaros = isLightProductColor(color) && (!colorSecundario || isLightProductColor(colorSecundario));
+
+                    return (
+                      <button
+                        key={`${color}-${colorSecundario || ""}`}
+                        type="button"
+                        onClick={() => seleccionarColor(color, colorSecundario)}
+                        className={`flex items-center gap-2 rounded-full border pl-1.5 pr-3.5 py-1.5 transition-all hover:bg-white active:scale-95 cursor-pointer ${
+                          activo ? "border-foreground bg-white shadow-2xs" : "border-border bg-transparent"
+                        }`}
+                        aria-label={`Seleccionar color ${color}${colorSecundario ? ` y ${colorSecundario}` : ""}`}
+                        aria-pressed={activo}
+                        title={`${color}${colorSecundario ? ` / ${colorSecundario}` : ""}`}
+                      >
+                        <span
+                          className="block h-6 w-6 rounded-full border shrink-0"
+                          style={{
+                            background: colorSec ? `linear-gradient(135deg, ${colorBase} 50%, ${colorSec} 50%)` : colorBase,
+                            borderColor: activo ? "var(--foreground)" : coloresClaros ? "var(--subtle)" : "var(--border)",
+                          }}
+                        />
+                        <span className="text-[11px] uppercase tracking-[0.12em] text-foreground">
+                          {colorSecundario ? `${color} / ${colorSecundario}` : color}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
 
-        {/* Selector de Cantidad y CTA Principal */}
-        <div className="flex flex-col gap-3 sm:flex-row">
-          <div className="inline-flex items-center justify-center rounded-full border border-border bg-background">
-            <button
-              type="button"
-              onClick={() => setCantidad((actual) => Math.max(1, actual - 1))}
-              className="h-12 w-12 text-lg active:scale-90 transition-transform cursor-pointer"
-              aria-label="Reducir cantidad"
-            >
-              -
-            </button>
-            <span className="flex h-12 min-w-12 items-center justify-center text-sm text-foreground font-medium">
-              {cantidad}
-            </span>
-            <button
-              type="button"
-              onClick={() => setCantidad((actual) => Math.min(stockActual || 1, actual + 1))}
-              className="h-12 w-12 text-lg active:scale-90 transition-transform cursor-pointer"
-              aria-label="Aumentar cantidad"
-              disabled={stockActual <= 0}
-            >
-              +
-            </button>
-          </div>
+            {/* Selector de Cantidad y CTA Principal */}
+            <div className="flex flex-col gap-3 sm:flex-row">
+              <div className="inline-flex items-center justify-center rounded-full border border-border bg-background">
+                <button
+                  type="button"
+                  onClick={() => setCantidad((actual) => Math.max(1, actual - 1))}
+                  className="h-12 w-12 text-lg active:scale-90 transition-transform cursor-pointer"
+                  aria-label="Reducir cantidad"
+                >
+                  -
+                </button>
+                <span className="flex h-12 min-w-12 items-center justify-center text-sm text-foreground font-medium">
+                  {cantidad}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCantidad((actual) => Math.min(stockActual || 1, actual + 1))}
+                  className="h-12 w-12 text-lg active:scale-90 transition-transform cursor-pointer"
+                  aria-label="Aumentar cantidad"
+                  disabled={stockActual <= 0}
+                >
+                  +
+                </button>
+              </div>
 
-          <Button
-            type="button"
-            variant="primary"
-            size="lg"
-            onClick={reservarSeleccion}
-            disabled={!varianteSeleccionada || stockActual <= 0}
-            className="flex-1 cursor-pointer"
-          >
-            Añadir al carrito
-          </Button>
-        </div>
+              <Button
+                type="button"
+                variant="primary"
+                size="lg"
+                onClick={reservarSeleccion}
+                disabled={!varianteSeleccionada || stockActual <= 0}
+                className="flex-1 cursor-pointer"
+              >
+                Añadir al carrito
+              </Button>
+            </div>
+          </>
+        )}
 
         {mensaje ? (
           <p className="rounded-[var(--radius-md)] border border-success/20 px-4 py-3 text-sm bg-success/10 text-success">
@@ -813,13 +1225,15 @@ export default function ProductoDetalleCliente({ producto, promociones = [], col
         <div className="mx-auto flex max-w-[1240px] items-center justify-between gap-2.5 sm:gap-3">
           <div className="min-w-0 flex-1">
             <p className="text-[10px] uppercase tracking-[0.12em] sm:tracking-[0.14em] text-subtle truncate">
-              {colorWhatsapp} · Talla {tallaWhatsapp}
+              {isComboFlow
+                ? `Combo ${comboSizes.join(" + ")}`
+                : `${colorWhatsapp} · Talla ${tallaWhatsapp}`}
             </p>
             <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1.5 gap-y-0">
-              <p className={`font-serif text-base sm:text-lg font-semibold leading-tight whitespace-nowrap ${tieneRebaja ? "text-danger" : "text-foreground"}`}>
-                {formatPrice(precioActual)}
+              <p className={`font-serif text-base sm:text-lg font-semibold leading-tight whitespace-nowrap ${!isComboFlow && tieneRebaja ? "text-danger" : "text-foreground"}`}>
+                {formatPrice(isComboFlow ? comboTotalFinal : precioActual)}
               </p>
-              {precioAnterior ? (
+              {!isComboFlow && precioAnterior ? (
                 <span className="text-[11px] sm:text-xs line-through text-subtle whitespace-nowrap">
                   {formatPrice(precioAnterior)}
                 </span>
@@ -830,11 +1244,11 @@ export default function ProductoDetalleCliente({ producto, promociones = [], col
             type="button"
             variant="primary"
             size="md"
-            onClick={reservarSeleccion}
-            disabled={!varianteSeleccionada || stockActual <= 0}
+            onClick={isComboFlow ? reservarCombo : reservarSeleccion}
+            disabled={isComboFlow ? !comboValidation.valid : !varianteSeleccionada || stockActual <= 0}
             className="shrink-0 px-4 sm:px-6 py-2.5 sm:py-3 text-[10px] sm:text-[11px] tracking-[0.12em] sm:tracking-[0.16em] whitespace-nowrap"
           >
-            Añadir al carrito
+            {isComboFlow ? "Agregar combo" : "Añadir al carrito"}
           </Button>
         </div>
       </div>
@@ -903,13 +1317,15 @@ export default function ProductoDetalleCliente({ producto, promociones = [], col
                 </svg>
               </div>
               <h3 className="text-xl font-medium text-foreground" style={{ fontFamily: "Georgia, serif" }}>
-                ¡Producto agregado!
+                {addedComboSummary ? "¡Combo agregado!" : "¡Producto agregado!"}
               </h3>
               <p className="mt-2 text-sm text-muted leading-relaxed">
                 {producto.modelo} ha sido añadido a tu carrito correctamente.
               </p>
               <div className="mt-2 text-[10px] uppercase tracking-[0.12em] text-subtle">
-                {varianteSeleccionada?.color} / {varianteSeleccionada?.talla} · {cantidad} unidad{cantidad !== 1 ? 'es' : ''} · {formatPrice(precioActual * cantidad)}
+                {addedComboSummary
+                  ? addedComboSummary
+                  : `${varianteSeleccionada?.color} / ${varianteSeleccionada?.talla} · ${cantidad} unidad${cantidad !== 1 ? "es" : ""} · ${formatPrice(precioActual * cantidad)}`}
               </div>
             </div>
 

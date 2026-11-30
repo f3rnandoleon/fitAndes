@@ -3,8 +3,21 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { FiSearch, FiSliders, FiTag, FiX } from "react-icons/fi";
+import { FiEdit2, FiGrid, FiHeart, FiSearch, FiSliders, FiTag, FiUsers, FiX } from "react-icons/fi";
 import CarruselImagenes from "@/components/catalogo/CarruselImagenes";
+import CatalogoComboSelector from "@/components/catalogo/CatalogoComboSelector";
+import {
+  buildComboSearchParams,
+  formatColorLabel,
+  getComboDisplayColors,
+  parseComboColorMode,
+  parseComboMode,
+  parseComboSizes,
+  productMatchesCombo,
+  sortSizes,
+  type CatalogComboMode,
+  type ComboColorMode,
+} from "@/lib/catalogo-combos";
 import { imagenesDeProducto, imagenesDeVariante } from "@/lib/catalogo-imagenes";
 import { getProductColorValue, isLightProductColor, sortProductColors } from "@/lib/product-colors";
 import { formatPrice } from "@/lib/format";
@@ -64,6 +77,7 @@ interface CatalogoGridProps {
   productos: CatalogProduct[];
   promociones?: PublicPromotion[];
   pagination?: CatalogPaginationMeta;
+  tallasDisponiblesGlobal?: string[];
   filtroInicial?: {
     busqueda?: string;
     categoria?: string;
@@ -72,10 +86,19 @@ interface CatalogoGridProps {
     orden?: string;
     soloOfertas?: boolean;
     page?: number;
+    modo?: CatalogComboMode | null;
+    tallasCombo?: string[];
+    colorCombo?: ComboColorMode;
   };
 }
 
-export default function CatalogoGrid({ productos, promociones = [], pagination, filtroInicial }: CatalogoGridProps) {
+export default function CatalogoGrid({
+  productos,
+  promociones = [],
+  pagination,
+  tallasDisponiblesGlobal = [],
+  filtroInicial,
+}: CatalogoGridProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [isPending, startTransition] = useTransition();
@@ -90,6 +113,18 @@ export default function CatalogoGrid({ productos, promociones = [], pagination, 
   const [orden, setOrden] = useState<OrdenKey>(
     ((filtroInicial?.orden || searchParams?.get("orden")) as OrdenKey) || "fecha",
   );
+  const [modo, setModo] = useState<CatalogComboMode | null>(() => {
+    if (filtroInicial?.modo !== undefined) return filtroInicial.modo;
+    return parseComboMode(searchParams?.get("modo"));
+  });
+  const [tallasCombo, setTallasCombo] = useState<string[]>(() =>
+    filtroInicial?.tallasCombo ?? parseComboSizes(searchParams?.get("tallas")),
+  );
+  const [colorCombo, setColorCombo] = useState<ComboColorMode>(() =>
+    filtroInicial?.colorCombo ?? parseComboColorMode(searchParams?.get("colorCombo")),
+  );
+  const [selectorAbierto, setSelectorAbierto] = useState<boolean>(false);
+  const [editorModeDraft, setEditorModeDraft] = useState<"pareja" | "familiar" | null>(null);
   const [filtrosAbiertos, setFiltrosAbiertos] = useState(false);
 
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -107,6 +142,10 @@ export default function CatalogoGrid({ productos, promociones = [], pagination, 
     const talParam = searchParams?.get("talla") ?? "";
     const ofertasParam = searchParams?.get("soloOfertas") === "true" || searchParams?.get("soloOfertas") === "1";
     const ordParam = (searchParams?.get("orden") as OrdenKey) || "fecha";
+    const modoParam = parseComboMode(searchParams?.get("modo"));
+    const tallasParam = parseComboSizes(searchParams?.get("tallas"));
+    const colorComboParam = parseComboColorMode(searchParams?.get("colorCombo"));
+    const hasClassic = Boolean(qParam || (catParam && catParam !== "todas") || colParam || talParam || ofertasParam || searchParams?.get("page"));
 
     if (!searchDebounceRef.current) {
       setBusqueda(qParam);
@@ -116,6 +155,10 @@ export default function CatalogoGrid({ productos, promociones = [], pagination, 
     setTallaFiltro(talParam);
     setSoloOfertas(ofertasParam);
     setOrden(ordParam);
+    setModo(modoParam ?? (hasClassic ? "completo" : null));
+    setTallasCombo(tallasParam);
+    setColorCombo(colorComboParam);
+    setSelectorAbierto(false);
   }, [searchParams]);
 
   useEffect(() => {
@@ -135,23 +178,45 @@ export default function CatalogoGrid({ productos, promociones = [], pagination, 
   }, [filtrosAbiertos]);
 
   const productosConStock = productos.filter(productoTieneStock);
+  const isComboActive = (modo === "pareja" || modo === "familiar") && tallasCombo.length > 0;
+
+  const tallasDisponiblesSelector =
+    tallasDisponiblesGlobal.length > 0
+      ? tallasDisponiblesGlobal
+      : sortSizes(
+          Array.from(
+            new Set(productosConStock.flatMap((producto) => variantesConStock(producto).map((v) => v.talla))),
+          ),
+        );
+
+  const productosElegiblesCombo = isComboActive
+    ? productosConStock.filter((producto) => productMatchesCombo(producto, tallasCombo, colorCombo))
+    : productosConStock;
 
   const categorias = Array.from(
-    new Set(productosConStock.map((producto) => producto.categoria).filter((value): value is string => Boolean(value))),
+    new Set(productosElegiblesCombo.map((producto) => producto.categoria).filter((value): value is string => Boolean(value))),
   ).sort();
 
   const productosBaseFiltro =
     categoriaFiltro && categoriaFiltro !== "todas"
-      ? productosConStock.filter((p) => p.categoria?.toLowerCase() === categoriaFiltro.toLowerCase())
-      : productosConStock;
+      ? productosElegiblesCombo.filter((p) => p.categoria?.toLowerCase() === categoriaFiltro.toLowerCase())
+      : productosElegiblesCombo;
 
   const colores = sortProductColors(
-    Array.from(new Set(productosBaseFiltro.flatMap((producto) => variantesConStock(producto).map((variante) => variante.color)))),
+    Array.from(
+      new Set(
+        productosBaseFiltro.flatMap((producto) =>
+          isComboActive
+            ? getComboDisplayColors(producto, tallasCombo, colorCombo).map((c) => c.color)
+            : variantesConStock(producto).map((variante) => variante.color),
+        ),
+      ),
+    ),
   );
 
-  const tallas = Array.from(
-    new Set(productosBaseFiltro.flatMap((producto) => variantesConStock(producto).map((variante) => variante.talla))),
-  ).sort((a, b) => a.localeCompare(b, "es", { numeric: true, sensitivity: "base" }));
+  const tallas = sortSizes(
+    Array.from(new Set(productosBaseFiltro.flatMap((producto) => variantesConStock(producto).map((variante) => variante.talla)))),
+  );
 
   const buildUrl = useCallback(
     (overrides?: {
@@ -162,6 +227,9 @@ export default function CatalogoGrid({ productos, promociones = [], pagination, 
       soloOfertas?: boolean;
       orden?: OrdenKey;
       page?: number;
+      modo?: CatalogComboMode | null;
+      tallasCombo?: string[];
+      colorCombo?: ComboColorMode;
     }) => {
       const qVal = overrides?.q !== undefined ? overrides.q : busqueda;
       const catVal = overrides?.categoria !== undefined ? overrides.categoria : categoriaFiltro;
@@ -170,19 +238,26 @@ export default function CatalogoGrid({ productos, promociones = [], pagination, 
       const ofertasVal = overrides?.soloOfertas !== undefined ? overrides.soloOfertas : soloOfertas;
       const ordVal = overrides?.orden !== undefined ? overrides.orden : orden;
       const pageVal = overrides?.page !== undefined ? overrides.page : pagination?.page ?? 1;
+      const modoVal = overrides?.modo !== undefined ? overrides.modo : modo;
+      const tallasComboVal = overrides?.tallasCombo !== undefined ? overrides.tallasCombo : tallasCombo;
+      const colorComboVal = overrides?.colorCombo !== undefined ? overrides.colorCombo : colorCombo;
 
-      const params = new URLSearchParams();
+      const params = buildComboSearchParams({
+        modo: modoVal,
+        tallas: tallasComboVal,
+        colorCombo: colorComboVal,
+      });
       if (qVal.trim()) params.set("q", qVal.trim());
       if (catVal && catVal !== "todas") params.set("categoria", catVal);
       if (colVal) params.set("color", colVal);
-      if (talVal) params.set("talla", talVal);
+      if (talVal && modoVal !== "pareja" && modoVal !== "familiar") params.set("talla", talVal);
       if (ofertasVal) params.set("soloOfertas", "true");
       if (ordVal && ordVal !== "fecha") params.set("orden", ordVal);
       if (pageVal > 1) params.set("page", String(pageVal));
       const qs = params.toString();
       return qs ? `/catalogo?${qs}` : "/catalogo";
     },
-    [busqueda, categoriaFiltro, colorFiltro, tallaFiltro, soloOfertas, orden, pagination?.page],
+    [busqueda, categoriaFiltro, colorFiltro, tallaFiltro, soloOfertas, orden, pagination?.page, modo, tallasCombo, colorCombo],
   );
 
   function syncUrl(overrides: Parameters<typeof buildUrl>[0]) {
@@ -191,6 +266,40 @@ export default function CatalogoGrid({ productos, promociones = [], pagination, 
     startTransition(() => {
       router.replace(targetUrl, { scroll: false });
     });
+  }
+
+  function handleSelectCompleteCatalog() {
+    setModo("completo");
+    setTallasCombo([]);
+    setSelectorAbierto(false);
+    setEditorModeDraft(null);
+    syncUrl({ modo: "completo", tallasCombo: [], page: 1 });
+  }
+
+  function handleApplyCombo(nextMode: "pareja" | "familiar", nextSizes: string[], nextColorMode: ComboColorMode) {
+    setModo(nextMode);
+    setTallasCombo(nextSizes);
+    setColorCombo(nextColorMode);
+    setTallaFiltro("");
+    setSelectorAbierto(false);
+    setEditorModeDraft(null);
+    syncUrl({
+      modo: nextMode,
+      tallasCombo: nextSizes,
+      colorCombo: nextColorMode,
+      talla: "",
+      page: 1,
+    });
+  }
+
+  function openComboEditor(targetMode: "pareja" | "familiar" | null = null) {
+    setEditorModeDraft(targetMode);
+    setSelectorAbierto(true);
+  }
+
+  function handleToggleColorComboMode(nextColorMode: ComboColorMode) {
+    setColorCombo(nextColorMode);
+    syncUrl({ colorCombo: nextColorMode, page: 1 });
   }
 
   function handleSearchChange(nextValue: string) {
@@ -241,7 +350,7 @@ export default function CatalogoGrid({ productos, promociones = [], pagination, 
   }
 
   const termino = busqueda.trim().toLowerCase();
-  const filtrados = productosConStock.filter((producto) => {
+  const filtrados = productosElegiblesCombo.filter((producto) => {
     const variantesDisponibles = variantesConStock(producto);
     const coincideBusqueda =
       !termino ||
@@ -249,12 +358,17 @@ export default function CatalogoGrid({ productos, promociones = [], pagination, 
       producto.modelo.toLowerCase().includes(termino) ||
       (producto.categoria ?? "").toLowerCase().includes(termino);
 
-    const coincideColor = !colorFiltro || variantesDisponibles.some((variante) => variante.color === colorFiltro);
+    const coincideColor =
+      !colorFiltro ||
+      (isComboActive
+        ? getComboDisplayColors(producto, tallasCombo, colorCombo).some((c) => c.color === colorFiltro)
+        : variantesDisponibles.some((variante) => variante.color === colorFiltro));
     const coincideCategoria =
       !categoriaFiltro ||
       categoriaFiltro === "todas" ||
       producto.categoria?.toLowerCase() === categoriaFiltro.toLowerCase();
-    const coincideTalla = !tallaFiltro || variantesDisponibles.some((variante) => variante.talla === tallaFiltro);
+    const coincideTalla =
+      isComboActive || !tallaFiltro || variantesDisponibles.some((variante) => variante.talla === tallaFiltro);
     const coincideOferta = !soloOfertas || catalogProductHasSale(producto);
 
     return coincideBusqueda && coincideColor && coincideCategoria && coincideTalla && coincideOferta;
@@ -400,51 +514,182 @@ export default function CatalogoGrid({ productos, promociones = [], pagination, 
         </div>
       )}
 
-      {tallas.length > 0 && (
-        <div>
-          <div className="mb-4 flex items-center justify-between gap-3">
-            <p className="text-[10px] uppercase tracking-[0.18em] text-subtle">Talla</p>
-            {tallaFiltro ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setTallaFiltro("");
-                  syncUrl({ talla: "", page: 1 });
-                }}
-                className="text-[10px] uppercase tracking-[0.14em] text-subtle hover:underline"
+      {isComboActive ? (
+        <div className="rounded-[var(--radius-md)] border border-accent/25 bg-accent/5 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-accent">
+              {modo === "pareja" ? "Combo Pareja" : "Combo Familiar"}
+            </p>
+            <button
+              type="button"
+              onClick={() => setSelectorAbierto(true)}
+              className="text-[10px] uppercase tracking-[0.14em] text-foreground underline underline-offset-4 cursor-pointer"
+            >
+              Editar tallas
+            </button>
+          </div>
+          <div className="mt-2.5 flex flex-wrap gap-1.5">
+            {tallasCombo.map((size, idx) => (
+              <span
+                key={`${size}-${idx}`}
+                className="rounded-full bg-foreground px-3 py-1 text-[11px] font-medium uppercase tracking-[0.1em] text-background"
               >
-                Limpiar
-              </button>
-            ) : null}
+                {size}
+              </span>
+            ))}
           </div>
-          <div className="flex flex-wrap gap-2">
-            {tallas.map((talla) => {
-              const activa = tallaFiltro === talla;
-              return (
-                <button
-                  key={talla}
-                  type="button"
-                  onClick={() => handleTallaChange(talla)}
-                  className="min-w-11 rounded-full border px-4 py-2.5 text-[11px] uppercase transition-all active:scale-95 tracking-[0.12em] cursor-pointer"
-                  style={{
-                    borderColor: activa ? "var(--foreground)" : "var(--border)",
-                    background: activa ? "var(--foreground)" : "var(--background)",
-                    color: activa ? "var(--background)" : "var(--muted)",
-                  }}
-                  aria-pressed={activa}
-                >
-                  {talla}
-                </button>
-              );
-            })}
-          </div>
+          <p className="mt-2.5 text-[11px] text-muted">
+            {colorCombo === "mismo" ? "Mismo color combinado" : "Colores diferentes permitidos"}
+          </p>
         </div>
+      ) : (
+        tallas.length > 0 && (
+          <div>
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <p className="text-[10px] uppercase tracking-[0.18em] text-subtle">Talla</p>
+              {tallaFiltro ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTallaFiltro("");
+                    syncUrl({ talla: "", page: 1 });
+                  }}
+                  className="text-[10px] uppercase tracking-[0.14em] text-subtle hover:underline"
+                >
+                  Limpiar
+                </button>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {tallas.map((talla) => {
+                const activa = tallaFiltro === talla;
+                return (
+                  <button
+                    key={talla}
+                    type="button"
+                    onClick={() => handleTallaChange(talla)}
+                    className="min-w-11 rounded-full border px-4 py-2.5 text-[11px] uppercase transition-all active:scale-95 tracking-[0.12em] cursor-pointer"
+                    style={{
+                      borderColor: activa ? "var(--foreground)" : "var(--border)",
+                      background: activa ? "var(--foreground)" : "var(--background)",
+                      color: activa ? "var(--background)" : "var(--muted)",
+                    }}
+                    aria-pressed={activa}
+                  >
+                    {talla}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )
       )}
     </div>
   );
 
+  if (modo === null) {
+    return (
+      <CatalogoComboSelector
+        availableSizes={tallasDisponiblesSelector}
+        initialMode={null}
+        initialSizes={tallasCombo}
+        initialColorMode={colorCombo}
+        onSelectCompleteCatalog={handleSelectCompleteCatalog}
+        onApplyCombo={handleApplyCombo}
+      />
+    );
+  }
+
   return (
     <div className="flex flex-col gap-6 lg:gap-8">
+      {/* Selector de modo: Catálogo completo / Combo Pareja / Combo Familiar */}
+      <div className="rounded-[22px] border border-border bg-white p-3.5 sm:p-4 shadow-sm flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Modo de compra">
+          <button
+            type="button"
+            onClick={handleSelectCompleteCatalog}
+            aria-pressed={modo === "completo" && !selectorAbierto}
+            className={`inline-flex items-center gap-2 rounded-full border px-4 py-2 text-[11px] uppercase tracking-[0.14em] transition-all cursor-pointer ${
+              modo === "completo" && !selectorAbierto
+                ? "border-foreground bg-foreground text-background font-semibold"
+                : "border-border bg-background text-foreground hover:border-foreground"
+            }`}
+          >
+            <FiGrid className="h-3.5 w-3.5" aria-hidden="true" />
+            Catálogo completo
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openComboEditor("pareja")}
+            aria-pressed={modo === "pareja"}
+            className={`inline-flex items-center gap-2 rounded-full border px-4 py-2 text-[11px] uppercase tracking-[0.14em] transition-all cursor-pointer ${
+              modo === "pareja"
+                ? "border-accent bg-accent text-white font-semibold"
+                : "border-border bg-background text-foreground hover:border-accent"
+            }`}
+          >
+            <FiHeart className="h-3.5 w-3.5" aria-hidden="true" />
+            Combo pareja
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openComboEditor("familiar")}
+            aria-pressed={modo === "familiar"}
+            className={`inline-flex items-center gap-2 rounded-full border px-4 py-2 text-[11px] uppercase tracking-[0.14em] transition-all cursor-pointer ${
+              modo === "familiar"
+                ? "border-foreground bg-foreground text-background font-semibold"
+                : "border-border bg-background text-foreground hover:border-foreground"
+            }`}
+          >
+            <FiUsers className="h-3.5 w-3.5" aria-hidden="true" />
+            Combo familiar
+          </button>
+        </div>
+
+        {isComboActive ? (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-surface px-3 py-1.5 text-[11px] font-medium text-foreground">
+              <strong>{tallasCombo.join(" + ")}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => handleToggleColorComboMode(colorCombo === "mismo" ? "libre" : "mismo")}
+              className="rounded-full border border-border bg-background px-3 py-1.5 text-[11px] text-foreground hover:border-foreground transition-colors cursor-pointer"
+            >
+              {colorCombo === "mismo" ? "Mismo color" : "Colores distintos"}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                selectorAbierto ? setSelectorAbierto(false) : openComboEditor(modo === "pareja" || modo === "familiar" ? modo : null)
+              }
+              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-white px-3 py-1.5 text-[11px] uppercase tracking-[0.12em] text-foreground hover:border-foreground transition-colors cursor-pointer"
+            >
+              <FiEdit2 className="h-3 w-3" aria-hidden="true" />
+              Editar
+            </button>
+          </div>
+        ) : null}
+      </div>
+
+      {selectorAbierto ? (
+        <CatalogoComboSelector
+          key={editorModeDraft ?? modo ?? "edit"}
+          availableSizes={tallasDisponiblesSelector}
+          initialMode={editorModeDraft ?? (modo === "pareja" || modo === "familiar" ? modo : null)}
+          initialSizes={tallasCombo}
+          initialColorMode={colorCombo}
+          onSelectCompleteCatalog={handleSelectCompleteCatalog}
+          onApplyCombo={handleApplyCombo}
+          onCancel={() => {
+            setSelectorAbierto(false);
+            setEditorModeDraft(null);
+          }}
+        />
+      ) : null}
+
       {/* Pestañas de categorías + acceso rápido Solo Ofertas */}
       <div className="-mx-4 px-4 sm:mx-0 sm:px-0 flex items-center gap-2 overflow-x-auto pb-2 no-scrollbar" role="tablist" aria-label="Categorías de prendas">
         <button
@@ -640,6 +885,9 @@ export default function CatalogoGrid({ productos, promociones = [], pagination, 
                   promociones={getPromotionsForProduct(promociones, producto)}
                   colorFiltro={colorFiltro}
                   tallaFiltro={tallaFiltro}
+                  modo={modo}
+                  tallasCombo={tallasCombo}
+                  colorCombo={colorCombo}
                 />
               ))}
             </div>
@@ -766,13 +1014,21 @@ function ProductoCard({
   promociones = [],
   colorFiltro,
   tallaFiltro,
+  modo,
+  tallasCombo = [],
+  colorCombo = "mismo",
 }: {
   producto: CatalogProduct;
   promociones?: PublicPromotion[];
   colorFiltro?: string;
   tallaFiltro?: string;
+  modo?: CatalogComboMode | null;
+  tallasCombo?: string[];
+  colorCombo?: ComboColorMode;
 }) {
   const variantesDisponibles = variantesConStock(producto);
+  const isComboActive = (modo === "pareja" || modo === "familiar") && tallasCombo.length > 0;
+  const comboColores = getComboDisplayColors(producto, isComboActive ? tallasCombo : [], colorCombo);
 
   let imagenes = imagenesDeProducto(producto);
   if (colorFiltro || tallaFiltro) {
@@ -787,9 +1043,13 @@ function ProductoCard({
     }
   }
 
-  const queryParams = new URLSearchParams();
+  const queryParams = buildComboSearchParams({
+    modo: isComboActive ? modo : null,
+    tallas: isComboActive ? tallasCombo : [],
+    colorCombo,
+  });
   if (colorFiltro) queryParams.set("color", colorFiltro);
-  if (tallaFiltro) queryParams.set("talla", tallaFiltro);
+  if (!isComboActive && tallaFiltro) queryParams.set("talla", tallaFiltro);
   const queryString = queryParams.toString() ? `?${queryParams.toString()}` : "";
   const href = `/catalogo/${producto._id}${queryString}`;
 
@@ -797,10 +1057,7 @@ function ProductoCard({
   const descuento = getCatalogProductDiscountPercent(producto);
   const tieneRebaja = catalogProductHasSale(producto);
   const stock = totalStock(producto);
-  const colores = sortProductColors(Array.from(new Set(variantesDisponibles.map((variante) => variante.color))));
-  const tallas = Array.from(new Set(variantesDisponibles.map((variante) => variante.talla))).sort((a, b) =>
-    a.localeCompare(b, "es", { numeric: true, sensitivity: "base" }),
-  );
+  const tallas = sortSizes(Array.from(new Set(variantesDisponibles.map((variante) => variante.talla))));
   const priceRange = getCatalogProductPriceRange(producto);
   const listPriceRange = tieneRebaja ? getCatalogProductListPriceRange(producto) : null;
   const promoBadges = promociones.slice(0, 2);
@@ -819,6 +1076,11 @@ function ProductoCard({
             {descuento === 0 && nuevo && (
               <span className="rounded-full bg-accent px-2 py-0.5 sm:px-3 sm:py-1 text-[9px] sm:text-[10px] uppercase text-white tracking-[0.08em] sm:tracking-[0.12em] shadow-xs">
                 Nuevo
+              </span>
+            )}
+            {isComboActive && (
+              <span className="rounded-full bg-foreground/90 backdrop-blur-xs px-2 py-0.5 sm:px-2.5 sm:py-1 text-[8.5px] sm:text-[10px] font-semibold uppercase text-background tracking-[0.06em] sm:tracking-[0.1em] shadow-xs">
+                {tallasCombo.join(" + ")}
               </span>
             )}
             {promoBadges.map((promo, idx) => (
@@ -861,7 +1123,7 @@ function ProductoCard({
 
           <div className="absolute inset-x-3 bottom-3 flex justify-center opacity-0 transition-opacity duration-300 md:group-hover:opacity-100 pointer-events-none">
             <span className="rounded-full bg-foreground/90 backdrop-blur-xs px-4 py-1.5 text-[10px] uppercase tracking-[0.18em] text-white">
-              Ver prenda
+              {isComboActive ? "Elegir colores del combo" : "Ver prenda"}
             </span>
           </div>
         </div>
@@ -901,31 +1163,35 @@ function ProductoCard({
               </span>
             )}
           </div>
-          <p className={`mt-auto pt-2 text-[10.5px] sm:text-[11px] ${stock > 0 ? "text-subtle" : "text-danger"}`}>
-            Ver colores y tallas
-          </p>
-          {/*}
-          <div className="mt-4 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-1.5">
-              {colores.slice(0, 4).map((color) => (
-                <span
-                  key={color}
-                  className="block h-4 w-4 rounded-full border"
-                  style={{
-                    ...colorStyle(color),
-                    borderColor: isLightProductColor(color) ? "var(--subtle)" : "var(--border)",
-                  }}
-                  title={color}
-                />
-              ))}
-              {colores.length > 4 ? (
-                <span className="text-[10px] text-subtle">+{colores.length - 4}</span>
+          <div className="mt-auto pt-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              {comboColores.slice(0, 5).map((opt) => {
+                const base = getProductColorValue(opt.color);
+                const sec = opt.colorSecundario ? getProductColorValue(opt.colorSecundario) : null;
+                const isLight =
+                  isLightProductColor(opt.color) && (!opt.colorSecundario || isLightProductColor(opt.colorSecundario));
+                return (
+                  <span
+                    key={opt.key}
+                    className="block h-4 w-4 shrink-0 rounded-full border"
+                    style={{
+                      background: sec ? `linear-gradient(135deg, ${base} 50%, ${sec} 50%)` : base,
+                      borderColor: isLight ? "var(--subtle)" : "var(--border)",
+                    }}
+                    title={formatColorLabel(opt.color, opt.colorSecundario)}
+                  />
+                );
+              })}
+              {comboColores.length > 5 ? (
+                <span className="text-[10px] text-subtle">+{comboColores.length - 5}</span>
               ) : null}
             </div>
-            <span className="text-[10px] uppercase tracking-[0.12em] text-subtle">
-              {tallas.length} talla{tallas.length !== 1 ? "s" : ""}
+            <span className={`text-[10px] uppercase tracking-[0.1em] shrink-0 ${stock > 0 ? "text-subtle" : "text-danger"}`}>
+              {isComboActive
+                ? `${comboColores.length} color${comboColores.length !== 1 ? "es" : ""}`
+                : `${tallas.length} talla${tallas.length !== 1 ? "s" : ""}`}
             </span>
-          </div>*/}
+          </div>
         </div>
       </article>
     </Link>

@@ -3,6 +3,11 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import ProductoDetalleCliente from "@/components/catalogo/ProductoDetalleCliente";
 import { Breadcrumb } from "@/components/ui/Breadcrumb";
+import {
+  parseComboColorMode,
+  parseComboMode,
+  parseComboSizes,
+} from "@/lib/catalogo-combos";
 import { imagenesDeProducto } from "@/lib/catalogo-imagenes";
 import { formatPrice } from "@/lib/format";
 import { SITE_URL } from "@/lib/constants";
@@ -100,7 +105,10 @@ export default async function ProductoDetallePage({
   searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }) {
   const { id } = await params;
-  const { color, talla } = await searchParams;
+  const { color, talla, modo, tallas: tallasParam, colorCombo } = await searchParams;
+  const comboMode = parseComboMode(typeof modo === "string" ? modo : undefined);
+  const comboSizes = parseComboSizes(typeof tallasParam === "string" ? tallasParam : undefined);
+  const comboColorMode = parseComboColorMode(typeof colorCombo === "string" ? colorCombo : undefined);
   const baseUrl = process.env.NEXT_PUBLIC_API_URL || process.env.API_URL || "https://control-ventas-azure.vercel.app/api";
   let res: Response;
 
@@ -147,11 +155,19 @@ export default async function ProductoDetallePage({
     },
   };
 
+  const comboQuery = new URLSearchParams();
+  if (comboMode) comboQuery.set("modo", comboMode);
+  if ((comboMode === "pareja" || comboMode === "familiar") && comboSizes.length > 0) {
+    comboQuery.set("tallas", comboSizes.join(","));
+    if (comboColorMode === "libre") comboQuery.set("colorCombo", "libre");
+  }
+  const catalogBackHref = comboQuery.toString() ? `/catalogo?${comboQuery.toString()}` : "/catalogo?modo=completo";
+
   const breadcrumbItems = [
     { label: "Inicio", href: "/" },
-    { label: "Catálogo", href: "/catalogo" },
+    { label: "Catálogo", href: catalogBackHref },
     ...(producto.categoria
-      ? [{ label: producto.categoria, href: `/catalogo?categoria=${encodeURIComponent(producto.categoria)}` }]
+      ? [{ label: producto.categoria, href: `/catalogo?modo=completo&categoria=${encodeURIComponent(producto.categoria)}` }]
       : []),
     { label: producto.nombre },
   ];
@@ -170,6 +186,9 @@ export default async function ProductoDetallePage({
           promociones={promocionesProducto}
           colorInicial={typeof color === "string" ? color : undefined}
           tallaInicial={typeof talla === "string" ? talla : undefined}
+          comboMode={comboMode}
+          comboSizes={comboSizes}
+          comboColorMode={comboColorMode}
         />
 
         {/* Sección de Productos Relacionados */}
