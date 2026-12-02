@@ -1,3 +1,8 @@
+import {
+  imagenesDeProducto,
+  imagenesDeVariante,
+  primeraImagenDeVariante,
+} from "@/lib/catalogo-imagenes";
 import { sortProductColors } from "@/lib/product-colors";
 import {
   catalogVariantIsAvailable,
@@ -256,6 +261,71 @@ export function getComboDisplayColors(
   }
 
   return [...compatibleSameColor, ...sortComboColorOptions(Array.from(otherColors.values()))];
+}
+
+/**
+ * Devuelve las variantes con stock que corresponden a las tallas y colores elegibles del combo.
+ */
+export function getComboEligibleVariants(
+  product: CatalogProduct,
+  sizes: string[],
+  colorMode: ComboColorMode,
+  colorFilter?: string,
+): CatalogVariant[] {
+  const available = getAvailableVariants(product);
+  const normalizedFilter = colorFilter?.trim().toLowerCase();
+
+  if (sizes.length === 0) {
+    if (!normalizedFilter) return available;
+    return available.filter((variant) => variant.color.trim().toLowerCase() === normalizedFilter);
+  }
+
+  const sizeKeys = new Set(sizes.map(normalizeSizeKey));
+  const displayColors = getComboDisplayColors(product, sizes, colorMode);
+  const allowedColorKeys = new Set(
+    displayColors
+      .filter((option) => !normalizedFilter || option.color.trim().toLowerCase() === normalizedFilter)
+      .map((option) => option.key),
+  );
+
+  return available.filter((variant) => {
+    if (!sizeKeys.has(normalizeSizeKey(variant.talla))) return false;
+    return allowedColorKeys.has(getColorKey(variant.color, variant.colorSecundario));
+  });
+}
+
+/**
+ * Devuelve únicamente las imágenes de variantes disponibles compatibles con el combo activo.
+ */
+export function getComboDisplayImages(
+  product: CatalogProduct,
+  sizes: string[],
+  colorMode: ComboColorMode,
+  colorFilter?: string,
+): string[] {
+  const eligibleVariants = getComboEligibleVariants(product, sizes, colorMode, colorFilter);
+  if (eligibleVariants.length === 0) {
+    return [];
+  }
+
+  const images: string[] = [];
+  const seen = new Set<string>();
+
+  for (const variant of eligibleVariants) {
+    const candidates = colorFilter ? imagenesDeVariante(variant) : [primeraImagenDeVariante(variant)];
+    for (const img of candidates) {
+      if (img && !seen.has(img)) {
+        seen.add(img);
+        images.push(img);
+      }
+    }
+  }
+
+  if (images.length > 0) {
+    return images;
+  }
+
+  return imagenesDeProducto({ ...product, variantes: eligibleVariants });
 }
 
 export function buildComboSearchParams(options: {

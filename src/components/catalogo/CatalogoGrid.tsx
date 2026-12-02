@@ -10,6 +10,7 @@ import {
   buildComboSearchParams,
   formatColorLabel,
   getComboDisplayColors,
+  getComboDisplayImages,
   parseComboColorMode,
   parseComboMode,
   parseComboSizes,
@@ -1030,15 +1031,21 @@ function ProductoCard({
   const isComboActive = (modo === "pareja" || modo === "familiar") && tallasCombo.length > 0;
   const comboColores = getComboDisplayColors(producto, isComboActive ? tallasCombo : [], colorCombo);
 
-  let imagenes = imagenesDeProducto(producto);
-  if (colorFiltro || tallaFiltro) {
-    const varianteElegida = variantesDisponibles.find(
-      (v) => (!colorFiltro || v.color === colorFiltro) && (!tallaFiltro || v.talla === tallaFiltro),
-    );
-    if (varianteElegida) {
-      const imagenesVariante = imagenesDeVariante(varianteElegida);
-      if (imagenesVariante.length > 0) {
-        imagenes = imagenesVariante;
+  let imagenes: string[];
+  if (isComboActive) {
+    const comboImages = getComboDisplayImages(producto, tallasCombo, colorCombo, colorFiltro);
+    imagenes = comboImages.length > 0 ? comboImages : imagenesDeProducto(producto);
+  } else {
+    imagenes = imagenesDeProducto(producto);
+    if (colorFiltro || tallaFiltro) {
+      const varianteElegida = variantesDisponibles.find(
+        (v) => (!colorFiltro || v.color === colorFiltro) && (!tallaFiltro || v.talla === tallaFiltro),
+      );
+      if (varianteElegida) {
+        const imagenesVariante = imagenesDeVariante(varianteElegida);
+        if (imagenesVariante.length > 0) {
+          imagenes = imagenesVariante;
+        }
       }
     }
   }

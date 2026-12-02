@@ -17,6 +17,8 @@ import {
   type CatalogPaginationMeta,
 } from "@/types/catalogo";
 
+export const dynamic = "force-dynamic";
+
 export const metadata = {
   title: "Catálogo de Chompas Andinas y Poleras | FitAndes",
   description: "Descubre nuestra colección exclusiva de chompas andinas tejidas con maestría y poleras modernas. Prendas confeccionadas con materiales nobles en Bolivia.",
@@ -61,7 +63,7 @@ async function fetchCatalogPage(
   url.searchParams.set("limit", String(params.limit));
 
   return fetch(url.toString(), {
-    next: { revalidate: 60 },
+    cache: "no-store",
     signal: AbortSignal.timeout(10000),
   })
     .then(async (res) => (res.ok ? res.json() : null))

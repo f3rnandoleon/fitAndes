@@ -14,9 +14,11 @@ import {
   formatColorLabel,
   getAvailableColorsForSize,
   getColorKey,
+  getComboDisplayImages,
   getCompatibleComboColors,
   type CatalogComboMode,
   type ComboColorMode,
+  type ComboColorOption,
 } from "@/lib/catalogo-combos";
 import { imagenesDeProducto, imagenesDeVariante } from "@/lib/catalogo-imagenes";
 import { getProductColorValue, isLightProductColor } from "@/lib/product-colors";
@@ -55,6 +57,13 @@ interface ComboSlotSelection {
   variant: CatalogVariant | null;
 }
 
+function getSlotVariantKey(variant: CatalogVariant): string {
+  return (
+    getCatalogVariantId(variant) ??
+    `${variant.color}::${variant.colorSecundario ?? ""}::${variant.talla}`
+  );
+}
+
 function findVariantForSlot(
   variants: CatalogVariant[],
   size: string,
@@ -69,9 +78,60 @@ function findVariantForSlot(
         v.color === color &&
         (colorSecundario === undefined || (v.colorSecundario ?? null) === (colorSecundario ?? null)),
     );
-    if (exact) return exact;
+    return exact ?? null;
   }
   return variants.find((v) => v.talla.trim().toLowerCase() === normalizedSize) ?? null;
+}
+
+function buildInitialComboSlots(
+  variants: CatalogVariant[],
+  comboSizes: string[],
+  compatibleColors: ComboColorOption[],
+  comboColorMode: ComboColorMode,
+  colorInicial?: string,
+): ComboSlotSelection[] {
+  const defaultComboColor =
+    (colorInicial ? compatibleColors.find((c) => c.color === colorInicial) : undefined) ??
+    compatibleColors[0];
+
+  if (defaultComboColor) {
+    return comboSizes.map((size) => ({
+      talla: size,
+      variant: findVariantForSlot(
+        variants,
+        size,
+        defaultComboColor.color,
+        defaultComboColor.colorSecundario,
+      ),
+    }));
+  }
+
+  if (comboColorMode === "mismo") {
+    return comboSizes.map((size) => ({ talla: size, variant: null }));
+  }
+
+  const usedByKey = new Map<string, number>();
+  return comboSizes.map((size) => {
+    const normalizedSize = size.trim().toLowerCase();
+    const sizeVariants = variants.filter((v) => v.talla.trim().toLowerCase() === normalizedSize);
+    const hasRemainingStock = (v: CatalogVariant) =>
+      getCatalogVariantAvailableStock(v) - (usedByKey.get(getSlotVariantKey(v)) ?? 0) > 0;
+
+    const chosen =
+      (colorInicial
+        ? sizeVariants.find((v) => v.color === colorInicial && hasRemainingStock(v))
+        : undefined) ??
+      sizeVariants.find(hasRemainingStock) ??
+      sizeVariants[0] ??
+      null;
+
+    if (chosen) {
+      const key = getSlotVariantKey(chosen);
+      usedByKey.set(key, (usedByKey.get(key) ?? 0) + 1);
+    }
+
+    return { talla: size, variant: chosen };
+  });
 }
 
 
@@ -96,19 +156,13 @@ export default function ProductoDetalleCliente({
 
   const [comboSlots, setComboSlots] = useState<ComboSlotSelection[]>(() => {
     if (!isComboFlow) return [];
-    const defaultComboColor =
-      (colorInicial ? compatibleComboColors.find((c) => c.color === colorInicial) : undefined) ??
-      compatibleComboColors[0];
-
-    return comboSizes.map((size) => ({
-      talla: size,
-      variant: findVariantForSlot(
-        variantesDisponibles,
-        size,
-        defaultComboColor?.color ?? colorInicial,
-        defaultComboColor ? defaultComboColor.colorSecundario : undefined,
-      ),
-    }));
+    return buildInitialComboSlots(
+      variantesDisponibles,
+      comboSizes,
+      compatibleComboColors,
+      comboColorMode,
+      colorInicial,
+    );
   });
 
   const primeraVariante =
@@ -161,7 +215,17 @@ export default function ProductoDetalleCliente({
   const colorSecundarioSeleccionado = varianteSeleccionada?.colorSecundario ?? primeraVariante?.colorSecundario;
 
   const imagenes = imagenesDeVariante(varianteSeleccionada);
-  const imagenesActivas = imagenes.length > 0 ? imagenes : imagenesDeProducto(producto);
+  const imagenesActivas = useMemo(() => {
+    if (imagenes.length > 0) return imagenes;
+    if (isComboFlow) {
+      const slotImages = comboSlots.flatMap((slot) => imagenesDeVariante(slot.variant));
+      if (slotImages.length > 0) return Array.from(new Set(slotImages));
+      const comboFallback = getComboDisplayImages(productoDisponible, comboSizes, comboColorMode);
+      if (comboFallback.length > 0) return comboFallback;
+      return imagenesDeProducto({ ...producto, variantes: [] });
+    }
+    return imagenesDeProducto(producto);
+  }, [imagenes, isComboFlow, comboSlots, productoDisponible, comboSizes, comboColorMode, producto]);
   const stockActual = varianteSeleccionada ? getCatalogVariantAvailableStock(varianteSeleccionada) : 0;
   const descripcionActual =
     varianteSeleccionada?.descripcion?.trim() ??
@@ -242,9 +306,7 @@ export default function ProductoDetalleCliente({
           subtotal: 0,
         };
       }
-      const key =
-        getCatalogVariantId(slot.variant) ??
-        `${slot.variant.color}::${slot.variant.colorSecundario ?? ""}::${slot.variant.talla}`;
+      const key = getSlotVariantKey(slot.variant);
       const existing = usage.get(key);
       if (existing) {
         existing.count += 1;
@@ -723,10 +785,34 @@ export default function ProductoDetalleCliente({
             </div>
 
             {comboSlots.map((slot, idx) => {
-              const slotColors = getAvailableColorsForSize(productoDisponible, slot.talla);
+              const usedInOtherSlots = new Map<string, number>();
+              comboSlots.forEach((otherSlot, otherIdx) => {
+                if (otherIdx === idx || !otherSlot.variant) return;
+                const key = getSlotVariantKey(otherSlot.variant);
+                usedInOtherSlots.set(key, (usedInOtherSlots.get(key) ?? 0) + 1);
+              });
+
+              const rawSlotColors =
+                comboColorMode === "mismo"
+                  ? compatibleComboColors
+                  : getAvailableColorsForSize(productoDisponible, slot.talla);
+
               const selectedKey = slot.variant
                 ? getColorKey(slot.variant.color, slot.variant.colorSecundario)
                 : "";
+
+              const slotColors = rawSlotColors.filter((opt) => {
+                if (opt.key === selectedKey) return true;
+                const candidate = findVariantForSlot(
+                  variantesDisponibles,
+                  slot.talla,
+                  opt.color,
+                  opt.colorSecundario,
+                );
+                if (!candidate) return false;
+                const used = usedInOtherSlots.get(getSlotVariantKey(candidate)) ?? 0;
+                return getCatalogVariantAvailableStock(candidate) - used > 0;
+              });
 
               return (
                 <div

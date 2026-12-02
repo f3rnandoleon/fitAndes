@@ -23,12 +23,14 @@ import {
 } from "@/types/catalogo";
 import { formatPromotionBadgeLabel, getPromotionsForProduct } from "@/types/promociones";
 
+export const dynamic = "force-dynamic";
+
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const baseUrl = process.env.NEXT_PUBLIC_API_URL || process.env.API_URL || "https://control-ventas-azure.vercel.app/api";
   try {
     const res = await fetch(`${baseUrl}/productos/publicos/${id}`, {
-      next: { revalidate: 60 },
+      cache: "no-store",
       signal: AbortSignal.timeout(6000),
     });
     if (!res.ok) return { title: "Prenda de Calidad | FitAndes" };
@@ -114,7 +116,7 @@ export default async function ProductoDetallePage({
 
   try {
     res = await fetch(`${baseUrl}/productos/publicos/${id}`, {
-      next: { revalidate: 60 },
+      cache: "no-store",
       signal: AbortSignal.timeout(10000),
     });
   } catch {
