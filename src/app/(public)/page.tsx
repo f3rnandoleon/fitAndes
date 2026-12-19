@@ -1,11 +1,12 @@
 import Image from "next/image";
 import Link from "next/link";
-import { FiMapPin, FiRefreshCw, FiShield, FiTruck } from "react-icons/fi";
+import { FiMapPin, FiRefreshCw, FiShield, FiTag, FiTruck } from "react-icons/fi";
 import CarruselImagenes from "@/components/catalogo/CarruselImagenes";
 import HomeBannerCarousel from "@/components/home/HomeBannerCarousel";
 import { imagenesDeProducto } from "@/lib/catalogo-imagenes";
 import { DEFAULT_NATIONAL_SHIPPING_FEE, SEASONAL_THEME_ENABLED } from "@/lib/constants";
 import { formatPriceRange } from "@/lib/format";
+import { getPublicPromotions } from "@/lib/promociones-server";
 import {
   catalogProductHasSale,
   getCatalogProductAvailableStock,
@@ -17,6 +18,12 @@ import {
   type CatalogVariant,
   type PublicBanner,
 } from "@/types/catalogo";
+import {
+  formatPromotionBadgeLabel,
+  getApplicablePromotionsForProduct,
+  hasActiveTargetedPromotions,
+  productHasTargetedPromotion,
+} from "@/types/promociones";
 import imagen from "../../../public/banner-main.png";
 
 const API_URL =
@@ -95,9 +102,10 @@ async function getPublicBanners(): Promise<PublicBanner[]> {
 }
 
 export default async function HomePage() {
-  const [productos, banners] = await Promise.all([
+  const [productos, banners, promociones] = await Promise.all([
     getProductosPublicos(),
     getPublicBanners(),
+    getPublicPromotions(),
   ]);
 
   const productosDisponibles = productos.filter((producto) => totalStock(producto) > 0);
@@ -131,7 +139,11 @@ export default async function HomePage() {
     ),
   ).sort((a, b) => a.localeCompare(b, "es", { sensitivity: "base" }));
 
-  const hayOfertas = productosDisponibles.some((p) => catalogProductHasSale(p as unknown as CatalogProduct));
+  const hayPromosDirigidas = hasActiveTargetedPromotions(promociones);
+  const hayOfertas = productosDisponibles.some((p) => {
+    const catalogItem = p as unknown as CatalogProduct;
+    return catalogProductHasSale(catalogItem) || productHasTargetedPromotion(catalogItem, promociones);
+  });
 
   return (
     <main className="min-h-screen bg-background text-foreground font-sans">
@@ -256,7 +268,7 @@ export default async function HomePage() {
                   href="/catalogo?soloOfertas=true"
                   className="whitespace-nowrap rounded-full border border-danger/30 bg-danger/10 px-3.5 py-1.5 sm:px-4 sm:py-2 text-[10px] sm:text-[11px] uppercase tracking-[0.12em] sm:tracking-[0.14em] text-danger font-semibold transition-colors hover:bg-danger hover:text-white"
                 >
-                  Ofertas
+                  {hayPromosDirigidas ? "Ofertas y promos" : "Ofertas"}
                 </Link>
               )}
               {categoriasDisponibles.map((categoria) => (
@@ -307,13 +319,33 @@ export default async function HomePage() {
                 const tieneRebaja = catalogProductHasSale(catalogItem);
                 const priceRange = getCatalogProductPriceRange(catalogItem);
                 const listPriceRange = tieneRebaja ? getCatalogProductListPriceRange(catalogItem) : null;
+                const itemPromos = getApplicablePromotionsForProduct(catalogItem, promociones);
+                const promoBadges = itemPromos.slice(0, 2);
+                const extraMobilePromos = Math.max(0, itemPromos.length - 1);
 
                 return (
                   <Link key={item._id} href={`/catalogo/${item._id}`} className="group block h-full">
                     <article className="h-full flex flex-col overflow-hidden rounded-[20px] sm:rounded-[var(--radius-lg)] border bg-white shadow-[0_14px_40px_rgba(17,17,17,0.04)] transition-transform duration-300 hover:-translate-y-1 active:scale-95 border-border">
                       <div className="relative mb-3 sm:mb-4 overflow-hidden bg-surface-soft aspect-[3/4]">
-                        <div className={`absolute top-2 left-2 sm:top-3 sm:left-3 z-10 rounded-full px-2 py-0.5 sm:px-3 sm:py-1 text-[9px] sm:text-[10px] font-medium uppercase tracking-[0.08em] sm:tracking-[0.12em] text-white ${descuento > 0 ? "bg-danger" : "bg-accent"}`}>
-                          {descuento > 0 ? `-${descuento}%` : badge}
+                        <div className="absolute top-2 left-2 sm:top-3 sm:left-3 z-10 flex flex-col items-start gap-1 sm:gap-1.5 max-w-[calc(100%-1rem)] sm:max-w-[calc(100%-1.5rem)]">
+                          <span className={`rounded-full px-2 py-0.5 sm:px-3 sm:py-1 text-[9px] sm:text-[10px] font-medium uppercase tracking-[0.08em] sm:tracking-[0.12em] text-white ${descuento > 0 ? "bg-danger" : "bg-accent"}`}>
+                            {descuento > 0 ? `-${descuento}%` : badge}
+                          </span>
+                          {promoBadges.map((promo, idx) => (
+                            <span
+                              key={promo._id ?? promo.id ?? `${promo.nombre}-${idx}`}
+                              title={promo.descripcion || promo.nombre}
+                              className={`${idx > 0 ? "hidden sm:inline-flex" : "inline-flex"} items-center gap-1 rounded-full border border-emerald-700/20 bg-emerald-950/88 backdrop-blur-xs px-2 py-0.5 sm:px-2.5 sm:py-1 text-[8.5px] sm:text-[10px] font-semibold uppercase text-emerald-50 tracking-[0.06em] sm:tracking-[0.1em] shadow-xs max-w-full`}
+                            >
+                              <FiTag className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                              <span className="truncate">{formatPromotionBadgeLabel(promo)}</span>
+                              {idx === 0 && extraMobilePromos > 0 ? (
+                                <span className="sm:hidden shrink-0 rounded-full bg-white/15 px-1 text-[8px]">
+                                  +{extraMobilePromos}
+                                </span>
+                              ) : null}
+                            </span>
+                          ))}
                         </div>
 
                         {imagenes.length > 0 ? (
@@ -399,14 +431,36 @@ export default async function HomePage() {
                 const tieneRebaja = catalogProductHasSale(catalogItem);
                 const priceRange = getCatalogProductPriceRange(catalogItem);
                 const listPriceRange = tieneRebaja ? getCatalogProductListPriceRange(catalogItem) : null;
+                const itemPromos = getApplicablePromotionsForProduct(catalogItem, promociones);
+                const promoBadges = itemPromos.slice(0, 2);
+                const extraMobilePromos = Math.max(0, itemPromos.length - 1);
 
                 return (
                   <Link key={item._id} href={`/catalogo/${item._id}`} className="group block h-full">
                     <article className="h-full flex flex-col overflow-hidden rounded-[20px] sm:rounded-[var(--radius-lg)] border bg-white shadow-[0_10px_30px_rgba(17,17,17,0.03)] transition-transform duration-300 hover:-translate-y-1 active:scale-95 border-border">
                       <div className="relative mb-2 sm:mb-3 overflow-hidden bg-surface-soft aspect-[3/4]">
-                        {descuento > 0 && (
-                          <div className="absolute top-2 left-2 sm:top-3 sm:left-3 z-10 rounded-full px-2 py-0.5 sm:px-3 sm:py-1 text-[9px] sm:text-[10px] font-medium uppercase tracking-[0.08em] sm:tracking-[0.12em] text-white bg-danger">
-                            -{descuento}%
+                        {(descuento > 0 || promoBadges.length > 0) && (
+                          <div className="absolute top-2 left-2 sm:top-3 sm:left-3 z-10 flex flex-col items-start gap-1 sm:gap-1.5 max-w-[calc(100%-1rem)] sm:max-w-[calc(100%-1.5rem)]">
+                            {descuento > 0 && (
+                              <span className="rounded-full px-2 py-0.5 sm:px-3 sm:py-1 text-[9px] sm:text-[10px] font-medium uppercase tracking-[0.08em] sm:tracking-[0.12em] text-white bg-danger">
+                                -{descuento}%
+                              </span>
+                            )}
+                            {promoBadges.map((promo, idx) => (
+                              <span
+                                key={promo._id ?? promo.id ?? `${promo.nombre}-${idx}`}
+                                title={promo.descripcion || promo.nombre}
+                                className={`${idx > 0 ? "hidden sm:inline-flex" : "inline-flex"} items-center gap-1 rounded-full border border-emerald-700/20 bg-emerald-950/88 backdrop-blur-xs px-2 py-0.5 sm:px-2.5 sm:py-1 text-[8.5px] sm:text-[10px] font-semibold uppercase text-emerald-50 tracking-[0.06em] sm:tracking-[0.1em] shadow-xs max-w-full`}
+                              >
+                                <FiTag className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                <span className="truncate">{formatPromotionBadgeLabel(promo)}</span>
+                                {idx === 0 && extraMobilePromos > 0 ? (
+                                  <span className="sm:hidden shrink-0 rounded-full bg-white/15 px-1 text-[8px]">
+                                    +{extraMobilePromos}
+                                  </span>
+                                ) : null}
+                              </span>
+                            ))}
                           </div>
                         )}
 

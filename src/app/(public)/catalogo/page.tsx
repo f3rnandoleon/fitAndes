@@ -16,6 +16,10 @@ import {
   type CatalogProduct,
   type CatalogPaginationMeta,
 } from "@/types/catalogo";
+import {
+  hasActiveTargetedPromotions,
+  productHasTargetedPromotion,
+} from "@/types/promociones";
 
 export const dynamic = "force-dynamic";
 
@@ -118,6 +122,55 @@ export default async function CatalogoPage({ searchParams }: PageProps) {
     getPublicPromotions(),
   ]);
 
+  const shouldMergeTargetedPromoProducts =
+    soloOfertasParam && hasActiveTargetedPromotions(promociones);
+
+  async function fetchAllCatalogPages(soloOfertasFlag: boolean): Promise<CatalogProduct[]> {
+    const first = await fetchCatalogPage(rawApiUrl, {
+      q: queryTerm,
+      categoria: categoriaParam,
+      color: colorParam,
+      talla: isComboMode ? "" : tallaParam,
+      soloOfertas: soloOfertasFlag,
+      page: 1,
+      limit: 100,
+    });
+    if (!first) return [];
+
+    const initial = productosConStock(unwrapCatalogProducts(first));
+    const meta = unwrapCatalogPagination(first);
+    if (meta.totalPages <= 1) return initial;
+
+    const remainingPages = Array.from(
+      { length: Math.min(meta.totalPages, 5) - 1 },
+      (_, idx) => idx + 2,
+    );
+    const extraResults = await Promise.all(
+      remainingPages.map((p) =>
+        fetchCatalogPage(rawApiUrl, {
+          q: queryTerm,
+          categoria: categoriaParam,
+          color: colorParam,
+          talla: isComboMode ? "" : tallaParam,
+          soloOfertas: soloOfertasFlag,
+          page: p,
+          limit: 100,
+        }),
+      ),
+    );
+    const seen = new Set(initial.map((item) => item._id));
+    const merged = [...initial];
+    for (const extra of extraResults) {
+      for (const item of productosConStock(unwrapCatalogProducts(extra))) {
+        if (!seen.has(item._id)) {
+          seen.add(item._id);
+          merged.push(item);
+        }
+      }
+    }
+    return merged;
+  }
+
   if (firstPageResult) {
     const firstProducts = productosConStock(unwrapCatalogProducts(firstPageResult));
     pagination = unwrapCatalogPagination(firstPageResult);
@@ -153,6 +206,27 @@ export default async function CatalogoPage({ searchParams }: PageProps) {
     } else {
       productos = firstProducts;
     }
+  }
+
+  if (shouldMergeTargetedPromoProducts) {
+    const [allOffersProducts, allCatalogProducts] = await Promise.all([
+      pagination.totalPages > 1 || pageParam > 1
+        ? fetchAllCatalogPages(true)
+        : Promise.resolve(productos),
+      fetchAllCatalogPages(false),
+    ]);
+    const targetedProducts = allCatalogProducts.filter((item) =>
+      productHasTargetedPromotion(item, promociones),
+    );
+    const seen = new Set(allOffersProducts.map((item) => item._id));
+    const merged = [...allOffersProducts];
+    for (const item of targetedProducts) {
+      if (!seen.has(item._id)) {
+        seen.add(item._id);
+        merged.push(item);
+      }
+    }
+    productos = merged;
   }
 
   const tallasDisponiblesGlobal = sortSizes(
@@ -208,7 +282,7 @@ export default async function CatalogoPage({ searchParams }: PageProps) {
           <CatalogoGrid
             productos={productos}
             promociones={promociones}
-            pagination={isComboMode ? undefined : pagination}
+            pagination={isComboMode || shouldMergeTargetedPromoProducts ? undefined : pagination}
             tallasDisponiblesGlobal={tallasDisponiblesGlobal}
             filtroInicial={{
               busqueda: queryTerm,

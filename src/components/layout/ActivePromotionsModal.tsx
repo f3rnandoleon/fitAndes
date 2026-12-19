@@ -11,6 +11,7 @@ import {
   formatPromotionScopeLabel,
   formatPromotionValidityLabel,
   isPromotionCurrentlyActive,
+  sortPromotionsByPriority,
   type PublicPromotion,
 } from "@/types/promociones";
 
@@ -66,7 +67,7 @@ export default function ActivePromotionsModal({ promociones }: Props) {
   const [isOpen, setIsOpen] = useState(false);
 
   const activePromotions = useMemo(
-    () => promociones.filter((promo) => isPromotionCurrentlyActive(promo)),
+    () => sortPromotionsByPriority(promociones.filter((promo) => isPromotionCurrentlyActive(promo))),
     [promociones],
   );
 
@@ -138,6 +139,7 @@ export default function ActivePromotionsModal({ promociones }: Props) {
 
   const isSingle = activePromotions.length === 1;
   const primaryPromo = activePromotions[0];
+  const primaryScope = (primaryPromo.alcance ?? "").toUpperCase().trim();
   const singleCategory =
     isSingle &&
     Array.isArray(primaryPromo.categoriasIncluidas) &&
@@ -148,8 +150,14 @@ export default function ActivePromotionsModal({ promociones }: Props) {
 
   const primaryCtaHref = singleCategory
     ? `/catalogo?categoria=${encodeURIComponent(singleCategory)}`
-    : "/catalogo";
-  const primaryCtaLabel = singleCategory ? `Ver ${singleCategory}` : "Explorar catálogo";
+    : isSingle && primaryScope === "PRODUCTOS"
+      ? "/catalogo?soloOfertas=true"
+      : "/catalogo";
+  const primaryCtaLabel = singleCategory
+    ? `Ver ${singleCategory}`
+    : isSingle && primaryScope === "PRODUCTOS"
+      ? "Ver prendas en promoción"
+      : "Explorar catálogo";
 
   return (
     <div

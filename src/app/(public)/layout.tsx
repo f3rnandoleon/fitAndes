@@ -4,6 +4,7 @@ import SiteFooter from "@/components/layout/SiteFooter";
 import ChatWidgetClient from "@/components/chat/ChatWidgetClient";
 import FloatingWhatsApp from "@/components/layout/FloatingWhatsApp";
 import ChristmasTopBanner from "@/components/layout/ChristmasTopBanner";
+import ShippingPromoBanner from "@/components/layout/ShippingPromoBanner";
 import ChristmasSnow from "@/components/layout/ChristmasSnow";
 import ActivePromotionsModal from "@/components/layout/ActivePromotionsModal";
 import { authOptions } from "@/lib/auth-options";
@@ -19,6 +20,7 @@ export default async function PublicLayout({ children }: { children: React.React
   return (
     <div className="flex min-h-screen flex-col relative">
       <ChristmasSnow />
+      <ShippingPromoBanner promociones={promociones} />
       <ChristmasTopBanner />
       <SiteHeader authenticated={authenticated} fullname={session?.user.fullname} email={session?.user.email} />
       <div className="flex-1">{children}</div>

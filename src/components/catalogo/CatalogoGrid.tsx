@@ -34,7 +34,9 @@ import {
 } from "@/types/catalogo";
 import {
   formatPromotionBadgeLabel,
-  getPromotionsForProduct,
+  getApplicablePromotionsForProduct,
+  hasActiveTargetedPromotions,
+  productHasTargetedPromotion,
   type PublicPromotion,
 } from "@/types/promociones";
 
@@ -370,17 +372,28 @@ export default function CatalogoGrid({
       producto.categoria?.toLowerCase() === categoriaFiltro.toLowerCase();
     const coincideTalla =
       isComboActive || !tallaFiltro || variantesDisponibles.some((variante) => variante.talla === tallaFiltro);
-    const coincideOferta = !soloOfertas || catalogProductHasSale(producto);
+    const coincideOferta =
+      !soloOfertas ||
+      catalogProductHasSale(producto) ||
+      productHasTargetedPromotion(producto, promociones);
 
     return coincideBusqueda && coincideColor && coincideCategoria && coincideTalla && coincideOferta;
   });
+
+  const hayPromosDirigidas = hasActiveTargetedPromotions(promociones);
+  const ofertasLabel = hayPromosDirigidas ? "Ofertas y promos" : "Solo ofertas";
 
   const productosVisibles = [...filtrados].sort((a, b) => {
     switch (orden) {
       case "ventas":
         return (b.totalVendidos ?? 0) - (a.totalVendidos ?? 0);
-      case "descuento":
-        return getCatalogProductDiscountPercent(b) - getCatalogProductDiscountPercent(a);
+      case "descuento": {
+        const diff = getCatalogProductDiscountPercent(b) - getCatalogProductDiscountPercent(a);
+        if (diff !== 0) return diff;
+        const promoB = getApplicablePromotionsForProduct(b, promociones).length > 0 ? 1 : 0;
+        const promoA = getApplicablePromotionsForProduct(a, promociones).length > 0 ? 1 : 0;
+        return promoB - promoA;
+      }
       case "precio-desc": {
         const pA = getCatalogProductPriceRange(a).max;
         const pB = getCatalogProductPriceRange(b).max;
@@ -428,7 +441,7 @@ export default function CatalogoGrid({
         >
           <span className="inline-flex items-center gap-2 text-xs uppercase tracking-[0.12em]">
             <FiTag className="h-3.5 w-3.5" aria-hidden="true" />
-            Solo ofertas
+            {ofertasLabel}
           </span>
           <span
             className={`inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors ${
@@ -715,7 +728,7 @@ export default function CatalogoGrid({
           aria-pressed={soloOfertas}
         >
           <FiTag className="h-3 w-3 shrink-0" aria-hidden="true" />
-          Solo ofertas
+          {ofertasLabel}
         </button>
         {categorias.map((categoria) => {
           const activa = categoriaFiltro.toLowerCase() === categoria.toLowerCase();
@@ -814,7 +827,7 @@ export default function CatalogoGrid({
             <div className="mb-6 flex flex-wrap items-center gap-2">
               {soloOfertas && (
                 <FilterChip
-                  label="Solo ofertas"
+                  label={ofertasLabel}
                   onRemove={() => handleSoloOfertasChange(false)}
                 />
               )}
@@ -883,7 +896,7 @@ export default function CatalogoGrid({
                 <ProductoCard
                   key={producto._id}
                   producto={producto}
-                  promociones={getPromotionsForProduct(promociones, producto)}
+                  promociones={getApplicablePromotionsForProduct(producto, promociones)}
                   colorFiltro={colorFiltro}
                   tallaFiltro={tallaFiltro}
                   modo={modo}

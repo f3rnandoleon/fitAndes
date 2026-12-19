@@ -35,7 +35,9 @@ import {
 } from "@/types/catalogo";
 import {
   formatPromotionBadgeLabel,
+  formatPromotionBenefitDescription,
   formatPromotionConditionsHint,
+  formatPromotionValidityLabel,
   type PricingSummary,
   type PublicPromotion,
 } from "@/types/promociones";
@@ -703,14 +705,17 @@ export default function ProductoDetalleCliente({
                   </span>
                 ))}
               </div>
-              <div className="rounded-[var(--radius-md)] border border-emerald-700/15 bg-emerald-50/55 p-3 sm:px-3.5 sm:py-2.5 space-y-1.5">
+              <div className="rounded-[var(--radius-md)] border border-emerald-700/15 bg-emerald-50/55 p-3 sm:px-3.5 sm:py-2.5 space-y-2">
                 {promociones.map((promo, idx) => {
+                  const description = promo.descripcion?.trim() || formatPromotionBenefitDescription(promo);
                   const hint = formatPromotionConditionsHint(promo);
+                  const validity = formatPromotionValidityLabel(promo);
+                  const metaLine = [hint, validity].filter(Boolean).join(" · ");
                   return (
                     <div key={promo._id ?? promo.id ?? `detail-${idx}`} className="text-xs leading-relaxed text-emerald-950 break-words">
                       <span className="font-semibold">{promo.nombre}</span>
-                      {promo.descripcion ? <span className="text-emerald-900/85"> — {promo.descripcion}</span> : null}
-                      {hint ? <span className="block text-[11px] text-emerald-800/85 mt-0.5">{hint}</span> : null}
+                      {description ? <span className="text-emerald-900/85"> — {description}</span> : null}
+                      {metaLine ? <span className="block text-[11px] text-emerald-800/85 mt-0.5">{metaLine}</span> : null}
                     </div>
                   );
                 })}

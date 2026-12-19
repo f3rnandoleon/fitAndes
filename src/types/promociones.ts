@@ -41,24 +41,43 @@ export interface PromotionCondiciones {
   [key: string]: unknown;
 }
 
+export type PublicPromotionTipo =
+  | "PORCENTAJE"
+  | "MONTO_FIJO"
+  | "NXM"
+  | "SEGUNDA_UNIDAD"
+  | "ENVIO_GRATIS"
+  | (string & {});
+
+export type PublicPromotionAlcance =
+  | "PEDIDO"
+  | "PRODUCTOS"
+  | "CATEGORIAS"
+  | "ENVIO"
+  | (string & {});
+
 export interface PublicPromotion {
   _id?: string;
   id?: string;
   nombre: string;
   descripcion?: string | null;
-  tipo: string;
+  tipo: PublicPromotionTipo;
   valor?: number | null;
   reglaNxM?: PromotionReglaNxM | null;
   descuentoMaximo?: number | null;
-  alcance?: string | null;
+  alcance?: PublicPromotionAlcance | null;
   categoriasIncluidas?: string[] | null;
   productosIncluidos?: Array<string | { _id?: string; id?: string }> | null;
+  productosExcluidos?: string[] | null;
   condiciones?: PromotionCondiciones | null;
+  prioridad?: number | null;
   acumulable?: boolean | null;
   acumulableConRebajasCatalogo?: boolean | null;
   fechaInicio?: string | null;
   fechaFin?: string | null;
 }
+
+export type PromotionProductInput = Pick<CatalogProduct, "_id" | "categoria" | "tieneRebaja">;
 
 export interface AppliedPromotionItem {
   promocionId?: string | null;
@@ -314,6 +333,25 @@ function normalizeText(value?: string | null): string {
     .trim();
 }
 
+function extractPromotionIds(entries?: ReadonlyArray<unknown> | null): string[] {
+  if (!Array.isArray(entries)) return [];
+  const ids: string[] = [];
+  for (const entry of entries) {
+    if (typeof entry === "string") {
+      const trimmed = entry.trim();
+      if (trimmed) ids.push(trimmed);
+    } else if (entry && typeof entry === "object") {
+      const rec = entry as { _id?: unknown; id?: unknown };
+      const rawId = rec._id ?? rec.id;
+      if (rawId != null) {
+        const trimmed = String(rawId).trim();
+        if (trimmed) ids.push(trimmed);
+      }
+    }
+  }
+  return ids;
+}
+
 export function isPromotionCurrentlyActive(promo: PublicPromotion, now = Date.now()): boolean {
   if (promo.fechaInicio) {
     const start = new Date(promo.fechaInicio).getTime();
@@ -326,52 +364,136 @@ export function isPromotionCurrentlyActive(promo: PublicPromotion, now = Date.no
   return true;
 }
 
-export function getPromotionsForProduct(
-  promociones: PublicPromotion[],
-  product: Pick<CatalogProduct, "_id" | "categoria">,
+export function isShippingPromotion(promo: PublicPromotion): boolean {
+  const tipo = (promo.tipo ?? "").toUpperCase().trim();
+  const alcance = (promo.alcance ?? "").toUpperCase().trim();
+  return tipo === "ENVIO_GRATIS" || alcance === "ENVIO";
+}
+
+export function sortPromotionsByPriority(promociones: PublicPromotion[]): PublicPromotion[] {
+  return [...promociones].sort((a, b) => {
+    const prioA =
+      typeof a.prioridad === "number" && Number.isFinite(a.prioridad)
+        ? a.prioridad
+        : Number.MAX_SAFE_INTEGER;
+    const prioB =
+      typeof b.prioridad === "number" && Number.isFinite(b.prioridad)
+        ? b.prioridad
+        : Number.MAX_SAFE_INTEGER;
+    return prioA - prioB;
+  });
+}
+
+export function getActiveShippingPromotions(
+  activePromotions: PublicPromotion[],
+  now = Date.now(),
 ): PublicPromotion[] {
-  if (!Array.isArray(promociones) || promociones.length === 0) return [];
+  if (!Array.isArray(activePromotions) || activePromotions.length === 0) return [];
+  return sortPromotionsByPriority(
+    activePromotions.filter((promo) => isPromotionCurrentlyActive(promo, now) && isShippingPromotion(promo)),
+  );
+}
+
+/**
+ * Replica exactamente la regla de elegibilidad del backend (`control-ventas`)
+ * para decidir qué promociones automáticas vigentes aplican a un producto específico.
+ */
+export function getApplicablePromotionsForProduct(
+  product: PromotionProductInput,
+  activePromotions: PublicPromotion[],
+  now = Date.now(),
+): PublicPromotion[] {
+  if (!Array.isArray(activePromotions) || activePromotions.length === 0) return [];
 
   const productId = String(product._id ?? "").trim();
   const productCategory = normalizeText(product.categoria);
+  const hasCatalogSale = Boolean(product.tieneRebaja);
 
-  return promociones.filter((promo) => {
-    if (!isPromotionCurrentlyActive(promo)) return false;
+  const applicable = activePromotions.filter((promo) => {
+    if (!isPromotionCurrentlyActive(promo, now)) return false;
+
+    // 1. Excluir promociones de envío de badges de producto
+    if (isShippingPromotion(promo)) return false;
+
+    // 2. Excluir productos explícitamente excluidos
+    const excludedIds = extractPromotionIds(promo.productosExcluidos);
+    if (productId && excludedIds.includes(productId)) return false;
+
+    // 3. Si la promoción no se acumula con rebajas de catálogo y el producto ya tiene rebaja
+    if (!promo.acumulableConRebajasCatalogo && hasCatalogSale) return false;
 
     const alcance = (promo.alcance ?? "").toUpperCase().trim();
     const categorias = Array.isArray(promo.categoriasIncluidas) ? promo.categoriasIncluidas : [];
-    const productos = Array.isArray(promo.productosIncluidos) ? promo.productosIncluidos : [];
+    const includedIds = extractPromotionIds(promo.productosIncluidos);
 
+    const matchesProduct = Boolean(productId) && includedIds.includes(productId);
     const matchesCategory =
-      categorias.length > 0 &&
       Boolean(productCategory) &&
-      categorias.some((cat) => normalizeText(cat) === productCategory);
+      categorias.some((cat) => typeof cat === "string" && normalizeText(cat) === productCategory);
 
-    const matchesProduct =
-      productos.length > 0 &&
-      Boolean(productId) &&
-      productos.some((entry) => {
-        if (typeof entry === "string") return entry.trim() === productId;
-        if (entry && typeof entry === "object") {
-          const entryId = String(entry._id ?? entry.id ?? "").trim();
-          return entryId === productId;
-        }
-        return false;
-      });
-
-    if (alcance.includes("PRODUCT")) return matchesProduct;
-    if (alcance.includes("CATEG")) return matchesCategory;
-    if (alcance === "TODO" || alcance === "GLOBAL" || alcance === "TIENDA" || alcance === "CATALOGO" || alcance === "ALL") {
+    // 4. Evaluar según alcance
+    if (alcance === "PRODUCTOS") return matchesProduct;
+    if (alcance === "CATEGORIAS") return matchesCategory;
+    if (
+      alcance === "PEDIDO" ||
+      alcance === "TODO" ||
+      alcance === "GLOBAL" ||
+      alcance === "TIENDA" ||
+      alcance === "CATALOGO" ||
+      alcance === "ALL"
+    ) {
       return true;
     }
 
-    // Fallback si alcance viene vacío o mixto
-    if (productos.length > 0 || categorias.length > 0) {
-      return matchesProduct || matchesCategory;
+    // Fallback solo si alcance viene vacío/no especificado
+    if (!alcance) {
+      if (includedIds.length > 0 || categorias.length > 0) {
+        return matchesProduct || matchesCategory;
+      }
+      return true;
     }
 
-    return true;
+    return false;
   });
+
+  return sortPromotionsByPriority(applicable);
+}
+
+/**
+ * Alias de compatibilidad hacia `getApplicablePromotionsForProduct`.
+ */
+export function getPromotionsForProduct(
+  promociones: PublicPromotion[],
+  product: PromotionProductInput,
+  now = Date.now(),
+): PublicPromotion[] {
+  return getApplicablePromotionsForProduct(product, promociones, now);
+}
+
+export function isTargetedProductOrCategoryPromotion(promo: PublicPromotion): boolean {
+  if (isShippingPromotion(promo)) return false;
+  const alcance = (promo.alcance ?? "").toUpperCase().trim();
+  return alcance === "PRODUCTOS" || alcance === "CATEGORIAS";
+}
+
+export function hasActiveTargetedPromotions(
+  activePromotions: PublicPromotion[],
+  now = Date.now(),
+): boolean {
+  if (!Array.isArray(activePromotions) || activePromotions.length === 0) return false;
+  return activePromotions.some(
+    (promo) => isPromotionCurrentlyActive(promo, now) && isTargetedProductOrCategoryPromotion(promo),
+  );
+}
+
+export function productHasTargetedPromotion(
+  product: PromotionProductInput,
+  activePromotions: PublicPromotion[],
+  now = Date.now(),
+): boolean {
+  return getApplicablePromotionsForProduct(product, activePromotions, now).some(
+    isTargetedProductOrCategoryPromotion,
+  );
 }
 
 function resolveNxM(regla?: PromotionReglaNxM | null): { lleva: number; paga: number } | null {
@@ -393,16 +515,25 @@ export function formatPromotionBadgeLabel(promo: PublicPromotion): string {
     if (nxm) return `${nxm.lleva}x${nxm.paga}`;
   }
 
-  if (tipo.includes("ENVIO") || tipo.includes("SHIPPING")) {
+  if (tipo === "SEGUNDA_UNIDAD" || tipo.includes("SEGUNDA")) {
+    if (valor >= 100) return "2da gratis";
+    if (valor > 0) return `2da al ${Math.round(valor)}%`;
+    return "2da con desc.";
+  }
+
+  if (isShippingPromotion(promo) || tipo.includes("ENVIO") || tipo.includes("SHIPPING")) {
     return "Envío gratis";
   }
 
   if (tipo.includes("PORCENT") || tipo === "PERCENTAGE") {
-    if (valor > 0) return `Promo -${Math.round(valor)}%`;
+    if (valor > 0) return `${Math.round(valor)}% OFF en carrito`;
   }
 
   if (tipo.includes("MONTO") || tipo.includes("FIJO") || tipo === "FIXED") {
-    if (valor > 0) return `-${formatPrice(valor)}`;
+    if (valor > 0) {
+      const formattedAmount = Number.isInteger(valor) ? String(valor) : valor.toFixed(2);
+      return `Bs ${formattedAmount} OFF`;
+    }
   }
 
   const shortName = promo.nombre?.trim() || "Promoción";
@@ -434,7 +565,7 @@ export function formatPromotionConditionsHint(promo: PublicPromotion): string | 
   }
 
   if (promo.acumulableConRebajasCatalogo === false) {
-    parts.push("No acumulable con ofertas");
+    parts.push("No acumulable con rebajas");
   }
 
   return parts.length > 0 ? parts.join(" · ") : null;
@@ -449,12 +580,22 @@ export function formatPromotionBenefitDescription(promo: PublicPromotion): strin
     return `Lleva ${nxm.lleva} prendas y paga solo ${nxm.paga} automáticamente al pasar por caja.`;
   }
 
-  if (tipo.includes("ENVIO") || tipo.includes("SHIPPING")) {
+  if (tipo === "SEGUNDA_UNIDAD" || tipo.includes("SEGUNDA")) {
+    if (valor >= 100) {
+      return "Lleva la segunda unidad gratis automáticamente en tu carrito.";
+    }
+    if (valor > 0) {
+      return `${Math.round(valor)}% de descuento en la segunda unidad automáticamente en tu carrito.`;
+    }
+    return "Descuento automático en la segunda unidad al agregar tus prendas al carrito.";
+  }
+
+  if (isShippingPromotion(promo) || tipo.includes("ENVIO") || tipo.includes("SHIPPING")) {
     return "Envío gratuito aplicado automáticamente en tu pedido.";
   }
 
   if ((tipo.includes("PORCENT") || tipo === "PERCENTAGE") && valor > 0) {
-    return `${Math.round(valor)}% de descuento automático sobre las prendas participantes.`;
+    return `${Math.round(valor)}% de descuento automático en carrito sobre las prendas participantes.`;
   }
 
   if ((tipo.includes("MONTO") || tipo.includes("FIJO") || tipo === "FIXED") && valor > 0) {
@@ -469,15 +610,24 @@ export function formatPromotionScopeLabel(promo: PublicPromotion): string {
   const categorias = Array.isArray(promo.categoriasIncluidas)
     ? promo.categoriasIncluidas.filter((c): c is string => typeof c === "string" && Boolean(c.trim()))
     : [];
-  const productos = Array.isArray(promo.productosIncluidos) ? promo.productosIncluidos : [];
+  const productos = extractPromotionIds(promo.productosIncluidos);
+  const excluidos = extractPromotionIds(promo.productosExcluidos);
 
-  if (alcance.includes("CATEG") || (categorias.length > 0 && !alcance.includes("TODO") && !alcance.includes("GLOBAL"))) {
+  if (isShippingPromotion(promo)) {
+    return "Envío del pedido";
+  }
+
+  if (alcance === "CATEGORIAS" || (alcance.includes("CATEG") && alcance !== "PEDIDO")) {
     if (categorias.length > 0) return `Categorías: ${categorias.join(", ")}`;
     return "Categorías seleccionadas";
   }
 
-  if (alcance.includes("PRODUCT") || (productos.length > 0 && !alcance.includes("TODO") && !alcance.includes("GLOBAL"))) {
+  if (alcance === "PRODUCTOS" || (alcance.includes("PRODUCT") && alcance !== "PEDIDO")) {
     return productos.length === 1 ? "1 prenda seleccionada" : `${productos.length} prendas seleccionadas`;
+  }
+
+  if (excluidos.length > 0) {
+    return "Todo el catálogo web (excepto prendas excluidas)";
   }
 
   return "Todo el catálogo web";

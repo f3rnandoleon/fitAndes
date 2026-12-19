@@ -1,6 +1,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { FiTag } from "react-icons/fi";
 import ProductoDetalleCliente from "@/components/catalogo/ProductoDetalleCliente";
 import { Breadcrumb } from "@/components/ui/Breadcrumb";
 import {
@@ -21,7 +22,10 @@ import {
   unwrapCatalogProducts,
   type CatalogProduct,
 } from "@/types/catalogo";
-import { formatPromotionBadgeLabel, getPromotionsForProduct } from "@/types/promociones";
+import {
+  formatPromotionBadgeLabel,
+  getApplicablePromotionsForProduct,
+} from "@/types/promociones";
 
 export const dynamic = "force-dynamic";
 
@@ -135,7 +139,7 @@ export default async function ProductoDetallePage({
     getProductosRelacionados(producto._id, producto.categoria),
     getPublicPromotions(),
   ]);
-  const promocionesProducto = getPromotionsForProduct(promociones, producto);
+  const promocionesProducto = getApplicablePromotionsForProduct(producto, promociones);
 
   // Datos estructurados JSON-LD para motores de búsqueda
   const jsonLd = {
@@ -220,25 +224,34 @@ export default async function ProductoDetallePage({
                 const itemTieneRebaja = catalogProductHasSale(item);
                 const itemPriceRange = getCatalogProductPriceRange(item);
                 const itemListRange = itemTieneRebaja ? getCatalogProductListPriceRange(item) : null;
-                const itemPromos = getPromotionsForProduct(promociones, item).slice(0, 1);
+                const itemPromos = getApplicablePromotionsForProduct(item, promociones);
+                const itemPromoBadges = itemPromos.slice(0, 2);
+                const extraMobilePromos = Math.max(0, itemPromos.length - 1);
 
                 return (
                   <Link key={item._id} href={`/catalogo/${item._id}`} className="group block h-full">
                     <article className="h-full flex flex-col overflow-hidden rounded-[20px] sm:rounded-[var(--radius-lg)] border border-border bg-white transition-all duration-300 hover:-translate-y-1 active:scale-[0.98] hover:shadow-[0_14px_30px_rgba(0,0,0,0.06)]">
                       <div className="relative aspect-[3/4] overflow-hidden bg-background">
-                        {(itemDescuento > 0 || itemPromos.length > 0) && (
+                        {(itemDescuento > 0 || itemPromoBadges.length > 0) && (
                           <div className="absolute left-2 top-2 sm:left-2.5 sm:top-2.5 z-10 flex flex-col items-start gap-1 max-w-[calc(100%-1rem)] sm:max-w-[calc(100%-1.25rem)]">
                             {itemDescuento > 0 && (
                               <span className="rounded-full bg-danger px-2 py-0.5 sm:px-2.5 text-[9px] sm:text-[10px] font-semibold uppercase text-white tracking-[0.08em] sm:tracking-[0.1em]">
                                 -{itemDescuento}%
                               </span>
                             )}
-                            {itemPromos.map((promo, idx) => (
+                            {itemPromoBadges.map((promo, idx) => (
                               <span
                                 key={promo._id ?? promo.id ?? idx}
-                                className="rounded-full bg-emerald-950/88 px-2 py-0.5 sm:px-2.5 text-[8.5px] sm:text-[9px] font-semibold uppercase text-emerald-50 tracking-[0.06em] sm:tracking-[0.08em] truncate max-w-full"
+                                title={promo.descripcion || promo.nombre}
+                                className={`${idx > 0 ? "hidden sm:inline-flex" : "inline-flex"} items-center gap-1 rounded-full bg-emerald-950/88 px-2 py-0.5 sm:px-2.5 text-[8.5px] sm:text-[9px] font-semibold uppercase text-emerald-50 tracking-[0.06em] sm:tracking-[0.08em] max-w-full`}
                               >
-                                {formatPromotionBadgeLabel(promo)}
+                                <FiTag className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                <span className="truncate">{formatPromotionBadgeLabel(promo)}</span>
+                                {idx === 0 && extraMobilePromos > 0 ? (
+                                  <span className="sm:hidden shrink-0 rounded-full bg-white/15 px-1 text-[8px]">
+                                    +{extraMobilePromos}
+                                  </span>
+                                ) : null}
                               </span>
                             ))}
                           </div>

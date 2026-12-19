@@ -37,6 +37,7 @@ export interface CatalogProduct {
   precioLista?: number | null;
   precioVenta: number;
   tieneRebaja?: boolean | null;
+  porcentajeDescuento?: number | null;
   porcentajeDescuentoMaximo?: number | null;
   precioMinimoLista?: number | null;
   precioMaximoLista?: number | null;
@@ -306,6 +307,14 @@ export function getCatalogProductDiscountPercent(product: CatalogProduct): numbe
     product.porcentajeDescuentoMaximo > 0
   ) {
     return Math.round(product.porcentajeDescuentoMaximo);
+  }
+
+  if (
+    typeof product.porcentajeDescuento === "number" &&
+    Number.isFinite(product.porcentajeDescuento) &&
+    product.porcentajeDescuento > 0
+  ) {
+    return Math.round(product.porcentajeDescuento);
   }
 
   const availableVariants = product.variantes?.length ? product.variantes.filter(catalogVariantIsAvailable) : [];
